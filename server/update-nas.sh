@@ -3,7 +3,6 @@
 # Usage in DSM Web UI:
 #   Control Panel > Task Scheduler > Create > Scheduled Task > User-defined script
 #   User: root | Uncheck "Enabled" (run on demand via "Run" button)
-#   Run command: bash /volume1/docker/photoframe/update-nas.sh
 
 set -euo pipefail
 
@@ -12,50 +11,73 @@ export PATH="/usr/local/bin:/var/packages/ContainerManager/target/usr/bin:/var/p
 
 STACK_DIR="${STACK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 REPO_DIR="${REPO_DIR:-${STACK_DIR}/self-host-digital-photo-frame}"
+PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(basename "${STACK_DIR}" | tr '[:upper:]' '[:lower:]')}"
 
 cd "${STACK_DIR}"
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Updating photoframe stack in ${STACK_DIR}"
 
+SYNC_LOG=""
 if [[ -d "${REPO_DIR}/.git" ]]; then
 	chmod -R u+rwX "${REPO_DIR}/.git" 2>/dev/null || true
 	echo "-> Pulling latest git commits in ${REPO_DIR}..."
 	git -c safe.directory="${REPO_DIR}" -C "${REPO_DIR}" pull --ff-only
 	echo "-> Latest commit: $(git -c safe.directory="${REPO_DIR}" -C "${REPO_DIR}" log -1 --oneline)"
 
-	echo "-> Syncing server/ files (preserving .env, config.js, and data/)..."
-	rsync -av \
+	echo "-> Syncing changed server/ files by checksum (preserving .env, config.js, data/, and custom scripts)..."
+	# -rlpc compares file checksums without churning mtimes/owners on unchanged files, keeping Docker BuildKit cache intact.
+	SYNC_LOG="$(rsync -rlpc --itemize-changes \
 		--exclude='.env' \
 		--exclude='magicmirror/config/config.js' \
 		--exclude='data/' \
 		--exclude='test-photos/' \
 		--exclude='self-host-digital-photo-frame/' \
-		"${REPO_DIR}/server/" "${STACK_DIR}/"
+		"${REPO_DIR}/server/" "${STACK_DIR}/")"
+	if [[ -n "${SYNC_LOG}" ]]; then
+		echo "${SYNC_LOG}"
+	else
+		echo "   (no server file changes)"
+	fi
 elif git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+	BEFORE_SHA="$(git rev-parse HEAD)"
 	echo "-> Pulling latest git commits..."
 	git pull --ff-only
+	AFTER_SHA="$(git rev-parse HEAD)"
 	echo "-> Latest commit: $(git log -1 --oneline)"
+	if [[ "${BEFORE_SHA}" != "${AFTER_SHA}" ]]; then
+		SYNC_LOG="$(git diff --name-only "${BEFORE_SHA}" "${AFTER_SHA}")"
+	fi
 else
 	echo "ERROR: No git repository found at ${REPO_DIR} or ${STACK_DIR}" >&2
 	exit 1
 fi
 
-# Keep synced files editable in DSM File Station when Task Scheduler runs as root.
+# Keep user-editable folders (config & scripts) accessible in DSM File Station without touching build contexts.
 if [[ -f "${STACK_DIR}/.env" ]]; then
 	PUID_VAL="$(grep -E '^PUID=' "${STACK_DIR}/.env" | tail -n1 | cut -d= -f2 | tr -d '[:space:]"'\''' || true)"
 	PGID_VAL="$(grep -E '^PGID=' "${STACK_DIR}/.env" | tail -n1 | cut -d= -f2 | tr -d '[:space:]"'\''' || true)"
 	if [[ "${PUID_VAL:-}" =~ ^[0-9]+$ && "${PGID_VAL:-}" =~ ^[0-9]+$ ]]; then
-		chown -R "${PUID_VAL}:${PGID_VAL}" "${STACK_DIR}/photo-api" "${STACK_DIR}/magicmirror" "${STACK_DIR}/scripts" "${STACK_DIR}/docker-compose.yml" "${STACK_DIR}/update-nas.sh" "${REPO_DIR}" 2>/dev/null || true
+		chown -R "${PUID_VAL}:${PGID_VAL}" "${STACK_DIR}/magicmirror/config" "${STACK_DIR}/scripts" "${STACK_DIR}/update-nas.sh" "${REPO_DIR}" 2>/dev/null || true
 	fi
 fi
+chmod +x "${STACK_DIR}"/scripts/*.sh "${STACK_DIR}"/scripts/*/*.sh "${STACK_DIR}/update-nas.sh" 2>/dev/null || true
 
-PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(basename "${STACK_DIR}" | tr '[:upper:]' '[:lower:]')}"
+# Only rebuild images whose build inputs actually changed (or if the image doesn't exist yet).
+SERVICES_TO_BUILD=()
+if ! docker image inspect "${PROJECT_NAME}-photo-api" >/dev/null 2>&1 || echo "${SYNC_LOG}" | grep -q "photo-api/"; then
+	SERVICES_TO_BUILD+=("photo-api")
+fi
+if ! docker image inspect "${PROJECT_NAME}-magicmirror" >/dev/null 2>&1 || echo "${SYNC_LOG}" | grep -qE "magicmirror/(Dockerfile|modules/)"; then
+	SERVICES_TO_BUILD+=("magicmirror")
+fi
 
-echo "-> Building Docker images..."
-docker compose -p "${PROJECT_NAME}" build
+if [[ ${#SERVICES_TO_BUILD[@]} -gt 0 ]]; then
+	echo "-> Building changed Docker image(s): ${SERVICES_TO_BUILD[*]}..."
+	docker compose -p "${PROJECT_NAME}" build "${SERVICES_TO_BUILD[@]}"
+else
+	echo "-> No Dockerfile/source changes — skipping image rebuild!"
+fi
 
-# If an existing container with the same fixed container_name belongs to a different
-# Compose project (for example created earlier under a different name in Container Manager),
-# remove it so `docker compose up -d` never fails with a name conflict.
+# Remove any container holding the fixed container_name under a different Compose project (e.g. from DSM UI).
 for cname in photo-api magicmirror; do
 	if docker inspect "${cname}" >/dev/null 2>&1; then
 		existing_proj="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "${cname}" 2>/dev/null || true)"

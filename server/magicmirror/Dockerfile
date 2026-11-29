@@ -3,8 +3,8 @@
 FROM karsten13/magicmirror:v2.38.0
 
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /opt/magic_mirror/config /opt/magic_mirror/scripts && chown -R node:node /opt/magic_mirror/config /opt/magic_mirror/scripts
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/magic_mirror/config && chown -R node:node /opt/magic_mirror/config
 
 USER node
 WORKDIR /opt/magic_mirror/modules

@@ -7,10 +7,39 @@ set -euo pipefail
 MM_URL="${MM_LOCAL_URL:-http://127.0.0.1:8080}"
 PI_PORT="${PI_PORT:-8037}"
 
+http_call() {
+	local method="$1"
+	local url="$2"
+	local timeout_ms="${3:-8000}"
+	if command -v curl >/dev/null 2>&1; then
+		local max_sec=$(( (timeout_ms + 999) / 1000 ))
+		curl -fsS --max-time "${max_sec}" -X "${method}" -H "x-api-key: ${API_KEY}" "${url}"
+	else
+		node -e '
+			const [method, url, key, tMs] = process.argv.slice(1);
+			fetch(url, {
+				method,
+				headers: { "x-api-key": key },
+				signal: AbortSignal.timeout(Number(tMs))
+			}).then(async (res) => {
+				const txt = await res.text();
+				if (!res.ok) {
+					process.stderr.write(txt || `HTTP ${res.status}\n`);
+					process.exit(1);
+				}
+				process.stdout.write(txt);
+			}).catch((err) => {
+				process.stderr.write((err && err.message) || String(err));
+				process.exit(1);
+			});
+		' "${method}" "${url}" "${API_KEY}" "${timeout_ms}"
+	fi
+}
+
 mm_call() {
 	local method="$1"
 	local endpoint="$2"
-	curl -fsS --max-time 8 -X "${method}" -H "x-api-key: ${API_KEY}" "${MM_URL}${endpoint}"
+	http_call "${method}" "${MM_URL}${endpoint}" 8000
 }
 
 pi_call() {
@@ -20,7 +49,7 @@ pi_call() {
 		echo "PI_HOST is not set in server/.env" >&2
 		return 1
 	fi
-	curl -fsS --max-time 6 -X "${method}" -H "x-api-key: ${API_KEY}" "http://${PI_HOST}:${PI_PORT}${endpoint}"
+	http_call "${method}" "http://${PI_HOST}:${PI_PORT}${endpoint}" 6000
 }
 
 json_eval() {
