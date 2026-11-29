@@ -122,6 +122,7 @@ let config = {
 				backgroundSize: "contain",
 				showBlurredBackdrop: true,
 				showMediaInfo: true,
+				showFileName: false,           // Start with "<parent folder>/<file name>" hidden; toggle live from the phone Filename button
 				infoFields: ["date", "geo", "count", "album"],
 				dateFormat: "DD-MM-YYYY dddd HH:mm",
 				sources: [

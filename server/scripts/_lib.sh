@@ -64,6 +64,10 @@ emit_sync_labels() {
 			pause_lbl="$(printf '%s' "$mm_json" | json_eval 'console.log(d.paused ? "⏸️ Slideshow: Paused" : "▶️ Slideshow: Playing")')"
 			echo "SYNC:${SC_ID_SLIDESHOW_TOGGLE_PAUSE}=${pause_lbl}"
 		fi
+		if [[ -n "${SC_ID_SLIDESHOW_TOGGLE_FILENAME:-}" ]]; then
+			file_lbl="$(printf '%s' "$mm_json" | json_eval 'console.log(d.showFileName ? "🏷️ Filename: Shown" : "🏷️ Filename: Hidden")')"
+			echo "SYNC:${SC_ID_SLIDESHOW_TOGGLE_FILENAME}=${file_lbl}"
+		fi
 	fi
 
 	if [[ -n "${PI_HOST:-}" ]] && pi_json="$(pi_call GET /control/status 2>/dev/null)"; then

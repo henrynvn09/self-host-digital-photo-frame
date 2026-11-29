@@ -166,6 +166,19 @@ function normalizeSource(rawSource, baseSource, moduleDefaults, currentYear) {
 	};
 }
 
+function formatMediaFileLabel(originalPath) {
+	const segments = String(originalPath || "")
+		.replace(/\\/g, "/")
+		.split("/")
+		.map((s) => s.trim())
+		.filter(Boolean);
+	if (segments.length === 0) {
+		return "";
+	}
+	const name = segments[segments.length - 1];
+	return segments.length > 1 ? `${segments[segments.length - 2]}/${name}` : name;
+}
+
 function normalizePauseAutoResumeMinutes(rawVal) {
 	const candidate = rawVal !== undefined && rawVal !== null && rawVal !== ""
 		? rawVal
@@ -212,6 +225,7 @@ function normalizeConfig(rawConfig = {}, currentYear = new Date().getUTCFullYear
 	const showMediaInfo = rawConfig.showMediaInfo != null
 		? Boolean(rawConfig.showMediaInfo)
 		: (rawConfig.showImageInfo != null ? Boolean(rawConfig.showImageInfo) : true);
+	const showFileName = rawConfig.showFileName != null ? Boolean(rawConfig.showFileName) : false;
 
 	const infoFields = normalizeInfoFields(rawConfig.infoFields ?? rawConfig.imageInfo, DEFAULT_INFO_FIELDS);
 	const dateFormat = String(rawConfig.dateFormat ?? DEFAULT_DATE_FORMAT).trim() || DEFAULT_DATE_FORMAT;
@@ -264,6 +278,7 @@ function normalizeConfig(rawConfig = {}, currentYear = new Date().getUTCFullYear
 		backgroundPosition,
 		showBlurredBackdrop,
 		showMediaInfo,
+		showFileName,
 		infoFields,
 		dateFormat,
 		infoPosition,
@@ -541,6 +556,8 @@ function buildDisplayPayload(session) {
 		previewUrl: `/mediabackground/preview/${encodeURIComponent(asset.id)}${querySuffix}`,
 		backdropUrl: `/mediabackground/backdrop/${encodeURIComponent(asset.id)}${querySuffix}`,
 		paused: Boolean(session.paused),
+		showFileName: Boolean(session.showFileName),
+		originalPath: asset.originalPath || "",
 		index: session.index + 1,
 		total: session.assets.length,
 		albumName: asset.albumName || "",
@@ -888,6 +905,8 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 				paused: false,
 				pauseAutoResumeMinutes: normalizePauseAutoResumeMinutes(undefined),
 				pausedUntilMs: 0,
+				showFileName: false,
+				fileLabel: "",
 				index: 0,
 				total: 0,
 				location: "",
@@ -905,6 +924,8 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 			paused: Boolean(session.paused),
 			pauseAutoResumeMinutes: session.config.pauseAutoResumeMinutes,
 			pausedUntilMs: session.pausedUntilMs || 0,
+			showFileName: Boolean(session.showFileName),
+			fileLabel: formatMediaFileLabel(asset && asset.originalPath),
 			index: session.assets.length > 0 ? session.index + 1 : 0,
 			total: session.assets.length,
 			location: loc,
@@ -1010,6 +1031,7 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 					loadedAtMs: 0,
 					suspended: false,
 					paused: false,
+					showFileName: config.showFileName,
 					pausedUntilMs: 0,
 					loading: false,
 					generation: 1,
@@ -1060,6 +1082,27 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 				return buildStatusSnapshot(null);
 			}
 			return applyPausedState(session, !session.paused);
+		},
+
+		setShowFileName(nextShow, identifier) {
+			const session = getPrimarySession(identifier);
+			if (!session) {
+				return buildStatusSnapshot(null);
+			}
+			session.showFileName = Boolean(nextShow);
+			sendNotification("MEDIABACKGROUND_INFO_STATE", {
+				identifier: session.identifier,
+				showFileName: session.showFileName
+			});
+			return buildStatusSnapshot(session);
+		},
+
+		toggleFileName(identifier) {
+			const session = getPrimarySession(identifier);
+			if (!session) {
+				return buildStatusSnapshot(null);
+			}
+			return this.setShowFileName(!session.showFileName, identifier);
 		},
 
 		async next(identifier) {

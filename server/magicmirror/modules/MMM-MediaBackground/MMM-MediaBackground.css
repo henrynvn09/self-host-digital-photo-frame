@@ -64,6 +64,13 @@
 	color: #ccc;
 }
 
+.MMM-MediaBackground .infoFile {
+	font-size: 15px;
+	line-height: 20px;
+	color: #ccc;
+	word-break: break-all;
+}
+
 .MMM-MediaBackground .bottomLeft {
 	bottom: 0;
 	left: 0;

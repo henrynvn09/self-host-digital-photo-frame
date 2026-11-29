@@ -453,6 +453,11 @@ function registerShortcutsAndControlRoutes(expressApp, controller, {
 		sendJson(res, 200, controller.togglePause());
 	});
 
+	expressApp.post("/mediabackground/control/toggle-filename", (req, res) => {
+		if (!limiter.guard(req, res, getApiKey())) return;
+		sendJson(res, 200, controller.toggleFileName());
+	});
+
 	expressApp.post("/mediabackground/control/pause", (req, res) => {
 		if (!limiter.guard(req, res, getApiKey())) return;
 		sendJson(res, 200, controller.setPaused(true));

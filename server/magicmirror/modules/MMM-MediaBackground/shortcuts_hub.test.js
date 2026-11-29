@@ -334,8 +334,8 @@ test("End-to-end: NAS bash scripts execute over HTTP against MagicMirror + Pytho
 		if (req.url === "/api/search/random") {
 			res.setHeader("Content-Type", "application/json");
 			res.end(JSON.stringify([
-				{ id: "p1", type: "IMAGE", exifInfo: { city: "Cypress", state: "CA", country: "US" } },
-				{ id: "p2", type: "IMAGE", exifInfo: { city: "HCMC", state: "", country: "Vietnam" } }
+				{ id: "p1", type: "IMAGE", originalPath: "2021/Trip/IMG_0001.HEIC", exifInfo: { city: "Cypress", state: "CA", country: "US" } },
+				{ id: "p2", type: "IMAGE", originalPath: "2019/Tet Holiday/IMG_1747.HEIC", exifInfo: { city: "HCMC", state: "", country: "Vietnam" } }
 			]));
 			return;
 		}
@@ -385,6 +385,15 @@ test("End-to-end: NAS bash scripts execute over HTTP against MagicMirror + Pytho
 		});
 		assert.equal(nextRes.status, 200);
 		assert.match(nextRes.body, /⏭️ 2 of 2 — HCMC, Vietnam/);
+
+		// 2b. Toggle filename label via NAS bash script (current slide is p2)
+		const fileRes = await httpRequest(nasPort, "POST", "/shortcuts/run/Slideshow/04-toggle-filename.sh", {
+			"x-api-key": "e2eKey999"
+		});
+		assert.equal(fileRes.status, 200);
+		assert.match(fileRes.body, /LABEL: 🏷️ Filename: Shown/);
+		assert.match(fileRes.body, /Showing Tet Holiday\/IMG_1747\.HEIC/);
+		assert.match(fileRes.body, /SYNC:[0-9a-f-]{36}=🏷️ Filename: Shown/);
 
 		// 3. Toggle Monitor on Pi via NAS bash script -> calls Python control.py!
 		const monRes = await httpRequest(nasPort, "POST", "/shortcuts/run/Display/01-toggle-monitor.sh", {
@@ -436,5 +445,103 @@ test("End-to-end: NAS bash scripts execute over HTTP against MagicMirror + Pytho
 		upstream.close();
 		pyProc.kill("SIGTERM");
 		fs.rmSync(tmpPiDir, { recursive: true, force: true });
+	}
+});
+
+test("filename overlay: hidden by default, toggled live with in-place DOM update showing '<parent>/<file>' below location", async () => {
+	const upstream = http.createServer((req, res) => {
+		if (req.url === "/api/search/random") {
+			res.setHeader("Content-Type", "application/json");
+			res.end(JSON.stringify([
+				{ id: "f1", type: "IMAGE", originalPath: "2019/Tet Holiday/IMG_1747.HEIC", exifInfo: { city: "HCMC", state: "", country: "Vietnam", dateTimeOriginal: "2019-11-22T22:50:00Z" } },
+				{ id: "f2", type: "IMAGE", originalPath: "root-photo.jpg", exifInfo: { dateTimeOriginal: "2020-01-01T10:00:00Z" } }
+			]));
+			return;
+		}
+		res.end("{}");
+	});
+	await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+	const upPort = upstream.address().port;
+
+	const notifications = [];
+	const controller = createSlideshowController({
+		sendNotification: (name, payload) => notifications.push({ name, payload })
+	});
+
+	try {
+		await controller.configure("mod_f", {
+			slideshowSpeed: 60000,
+			prefetchNext: false,
+			sources: [{ url: `http://127.0.0.1:${upPort}`, apiKey: "k", mode: "random" }]
+		});
+
+		const firstDisplay = notifications.filter((n) => n.name === "MEDIABACKGROUND_DISPLAY").at(-1).payload;
+		assert.equal(firstDisplay.showFileName, false, "hidden by default");
+		assert.equal(firstDisplay.originalPath, "2019/Tet Holiday/IMG_1747.HEIC");
+		assert.equal(controller.getStatus().fileLabel, "Tet Holiday/IMG_1747.HEIC");
+
+		const makeEl = (tag) => {
+			let txt = "";
+			return {
+				tagName: tag.toUpperCase(),
+				className: "",
+				style: {},
+				children: [],
+				parentNode: null,
+				get textContent() { return txt; },
+				set textContent(v) { txt = String(v); if (txt === "") this.children = []; },
+				appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+				removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; },
+				remove() { if (this.parentNode) this.parentNode.removeChild(this); },
+				removeAttribute() {},
+				addEventListener() {}
+			};
+		};
+		const inst = Object.assign(Object.create(mediaBgDef), {
+			identifier: "mod_f",
+			config: {},
+			documentRef: { createElement: makeEl, createTextNode: (t) => ({ textContent: t }) },
+			sendSocketNotification() {}
+		});
+		inst.start();
+		const root = inst.getDom();
+		const stage = root.children[0];
+		const info = root.children[1];
+
+		inst.socketNotificationReceived("MEDIABACKGROUND_DISPLAY", firstDisplay);
+		stage.children[0].children[1].onload();
+		const rowTexts = () => info.children.slice(1).map((r) => `${r.className}|${r.textContent}`);
+		assert.deepEqual(rowTexts(), ["infoLine|2019-11-22 22:50", "infoLine|HCMC, Vietnam"]);
+
+		// Toggle ON -> live notification, file row appended LAST (below location), no re-render of the slide
+		const shown = controller.toggleFileName();
+		assert.equal(shown.showFileName, true);
+		assert.deepEqual(notifications.at(-1), {
+			name: "MEDIABACKGROUND_INFO_STATE",
+			payload: { identifier: "mod_f", showFileName: true }
+		});
+		inst.socketNotificationReceived("MEDIABACKGROUND_INFO_STATE", notifications.at(-1).payload);
+		assert.equal(stage.children.length, 1);
+		assert.deepEqual(rowTexts(), [
+			"infoLine|2019-11-22 22:50",
+			"infoLine|HCMC, Vietnam",
+			"infoLine infoFile|Tet Holiday/IMG_1747.HEIC"
+		]);
+
+		// Setting persists for the next slide; root-level media shows just the file name
+		await controller.next();
+		const nextDisplay = notifications.filter((n) => n.name === "MEDIABACKGROUND_DISPLAY").at(-1).payload;
+		assert.equal(nextDisplay.showFileName, true);
+		inst.socketNotificationReceived("MEDIABACKGROUND_DISPLAY", nextDisplay);
+		stage.children[stage.children.length - 1].children[1].onload();
+		assert.equal(info.children.at(-1).textContent, "root-photo.jpg");
+
+		// Toggle OFF removes the row in place
+		controller.toggleFileName();
+		inst.socketNotificationReceived("MEDIABACKGROUND_INFO_STATE", notifications.at(-1).payload);
+		assert.ok(!info.children.some((r) => r.className.includes("infoFile")));
+	} finally {
+		controller.stopAll();
+		upstream.close();
 	}
 });

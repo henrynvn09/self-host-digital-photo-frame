@@ -96,6 +96,20 @@ function buildVideoStreamUrl(payload, config, nonce) {
 	return url;
 }
 
+// "<parent dir>/<file name>" for the overlay (just the file name when the media sits at the library root).
+function formatMediaFileLabel(originalPath) {
+	const segments = String(originalPath || "")
+		.replace(/\\/g, "/")
+		.split("/")
+		.map((s) => s.trim())
+		.filter(Boolean);
+	if (segments.length === 0) {
+		return "";
+	}
+	const name = segments[segments.length - 1];
+	return segments.length > 1 ? `${segments[segments.length - 2]}/${name}` : name;
+}
+
 function computeOverlayModel(payload, config) {
 	const fields = Array.isArray(payload.infoFields) && payload.infoFields.length > 0
 		? payload.infoFields
@@ -134,7 +148,7 @@ function computeOverlayModel(payload, config) {
 		}
 	}
 
-	return { headerLines, bodyLines };
+	return { headerLines, bodyLines, fileLine: payload.showFileName ? formatMediaFileLabel(payload.originalPath) : "" };
 }
 
 const mediaBackgroundDefinition = {
@@ -154,6 +168,7 @@ const mediaBackgroundDefinition = {
 		backgroundPosition: "center",
 		showBlurredBackdrop: null,
 		showMediaInfo: null,
+		showFileName: false,
 		infoFields: null,
 		dateFormat: "DD-MM-YYYY dddd HH:mm",
 		infoPosition: null,
@@ -286,10 +301,10 @@ const mediaBackgroundDefinition = {
 		}
 
 		const doc = this.getDoc();
-		const { headerLines, bodyLines } = computeOverlayModel(payload, this.config);
+		const { headerLines, bodyLines, fileLine } = computeOverlayModel(payload, this.config);
 		this.infoEl.textContent = "";
 
-		if (headerLines.length === 0 && bodyLines.length === 0) {
+		if (headerLines.length === 0 && bodyLines.length === 0 && !fileLine) {
 			this.infoEl.style.display = "none";
 			return;
 		}
@@ -311,6 +326,13 @@ const mediaBackgroundDefinition = {
 			row.className = "infoLine";
 			row.textContent = line;
 			this.infoEl.appendChild(row);
+		}
+
+		if (fileLine) {
+			const fileRow = doc.createElement("div");
+			fileRow.className = "infoLine infoFile";
+			fileRow.textContent = fileLine;
+			this.infoEl.appendChild(fileRow);
 		}
 
 		this.infoEl.style.display = "";
@@ -443,6 +465,9 @@ const mediaBackgroundDefinition = {
 		}
 		if (notification === "MEDIABACKGROUND_DISPLAY") {
 			this.renderSlide(payload);
+		} else if (notification === "MEDIABACKGROUND_INFO_STATE" && this.lastPayload) {
+			this.lastPayload = Object.assign({}, this.lastPayload, { showFileName: Boolean(payload.showFileName) });
+			this.renderOverlay(this.lastPayload);
 		} else if (notification === "MEDIABACKGROUND_PAUSE_STATE" && this.lastPayload) {
 			this.lastPayload = Object.assign({}, this.lastPayload, { paused: Boolean(payload.paused) });
 			this.renderOverlay(this.lastPayload);
