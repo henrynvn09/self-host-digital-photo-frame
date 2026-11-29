@@ -9,3 +9,6 @@ server/magicmirror/config/config.js
 *.db-wal
 .DS_Store
 server/photo-api/photo-api
+
+# Editor swap files
+*.swp
