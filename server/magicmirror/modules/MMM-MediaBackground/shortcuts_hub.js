@@ -38,7 +38,8 @@ const CODE_ON_SUCCESS = [
 
 function deterministicUuid(seed) {
 	const sum = crypto.createHash("sha256").update(`photoframe-shortcuts:${seed}`, "utf8").digest();
-	sum[6] = (sum[6] & 0x0f) | 0x50;
+	// HTTP Shortcuts only resolves {{<uuid>}} placeholders for version-4 UUIDs ([4]xxx-[89ab]xxx).
+	sum[6] = (sum[6] & 0x0f) | 0x40;
 	sum[8] = (sum[8] & 0x3f) | 0x80;
 	const hex = sum.subarray(0, 16).toString("hex");
 	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;

@@ -16,7 +16,8 @@ const {
 } = require("./shortcuts_hub");
 const mediaBgDef = require("./MMM-MediaBackground");
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Same strict shape as HTTP-Shortcuts' UUID_REGEX (version 4, variant 8/9/a/b); required for {{id}} placeholders.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function createMiniExpressApp() {
 	const routes = [];
@@ -275,6 +276,15 @@ test("buildHttpShortcutsExport produces valid Waboodoo/HTTP-Shortcuts schema and
 		assert.ok(customShortcut.timeout >= 250);
 		assert.equal(customShortcut.headers[0].key, "x-api-key");
 		assert.match(customShortcut.url, /^\{\{[0-9a-f-]{36}\}\}\/shortcuts\/run\/LivingRoom\/party-mode\.sh$/i);
+		const urlVarId = customShortcut.url.match(/^\{\{([0-9a-f-]{36})\}\}/i)[1];
+		assert.match(urlVarId, UUID_RE, "URL placeholder id must be a v4 UUID or the app reports Invalid URL");
+		assert.ok(exported.variables.some((v) => v.id === urlVarId && v.key === "nas_url"));
+		for (const sc of cat.shortcuts) {
+			assert.match(sc.id, UUID_RE);
+		}
+		for (const s of cat.sections) {
+			assert.match(s.id, UUID_RE);
+		}
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
