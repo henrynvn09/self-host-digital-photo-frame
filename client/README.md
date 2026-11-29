@@ -4,8 +4,8 @@ Minimal 4-file client for a **1 GB Raspberry Pi 4** (Debian 12 Bookworm, X11, 27
 
 ## Files
 
-- `install.sh`: One-command installer (`./install.sh`) and uninstaller (`./install.sh --uninstall`).
-- `frame.sh`: Unified controller (`./frame.sh daemon`, `./frame.sh browser`, `./frame.sh pir-test`, `./frame.sh check`, `./frame.sh on`, `./frame.sh off`).
+- `install.sh`: One-command installer (`./install.sh`) and uninstaller (`./install.sh --uninstall`). Configures `digitalframe.service` (with `MemoryMax=650M` / `MemorySwapMax=0`), a 64 MB `journald` log cap, the Pi hardware silicon watchdog (`RuntimeWatchdogSec=15s`), and `vm.swappiness=10` to prevent microSD swap freezes.
+- `frame.sh`: Unified controller (`./frame.sh daemon`, `./frame.sh browser`, `./frame.sh pir-test`, `./frame.sh check`, `./frame.sh on`, `./frame.sh off`), including automatic WebKitGTK browser recycling if `MemAvailable` drops below `MIN_AVAILABLE_MB` (`180` MiB default).
 - `kiosk.py`: Fullscreen hardware-accelerated WebKitGTK viewer with hidden cursor and 5s auto-retry.
 - `pir.py`: Event-driven GPIO 24 PIR motion sensor using Bookworm X11 DPMS (`xset dpms`) and `vcgencmd` fallback.
 - `config.conf.sample`: Template for `config.conf` (`SERVER_IP`, `SERVER_PORT`, `MONDAY_FRIDAY`, `SATURDAY_SUNDAY`, `US_HOLIDAYS`, `PIR_GPIO_PIN`, `PIR_TIMEOUT_MINUTES`, `DEBUG`). When `US_HOLIDAYS=true` (default), all 11 US federal holidays (including observed Fridays/Mondays) automatically use the `SATURDAY_SUNDAY` schedule. `frame.sh` and `pir.py` re-read `config.conf` automatically once every hour, or immediately via `sudo systemctl restart digitalframe.service`.

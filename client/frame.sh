@@ -9,6 +9,7 @@ SERVER_PORT="${SERVER_PORT:-8036}"
 MONDAY_FRIDAY="${MONDAY_FRIDAY:-16:00-20:45}"
 SATURDAY_SUNDAY="${SATURDAY_SUNDAY:-08:00-20:45}"
 US_HOLIDAYS="${US_HOLIDAYS:-true}"
+MIN_AVAILABLE_MB="${MIN_AVAILABLE_MB:-180}"
 DEBUG="${DEBUG:-false}"
 TARGET_URL=""
 
@@ -25,7 +26,7 @@ load_config() {
 		source "$CONFIG_FILE"
 	fi
 	TARGET_URL="http://${SERVER_IP}:${SERVER_PORT}"
-	debug_log "Loaded config from ${CONFIG_FILE}: SERVER=${TARGET_URL}, MON_FRI=${MONDAY_FRIDAY}, SAT_SUN=${SATURDAY_SUNDAY}, US_HOLIDAYS=${US_HOLIDAYS}, DEBUG=${DEBUG}"
+	debug_log "Loaded config from ${CONFIG_FILE}: SERVER=${TARGET_URL}, MON_FRI=${MONDAY_FRIDAY}, SAT_SUN=${SATURDAY_SUNDAY}, US_HOLIDAYS=${US_HOLIDAYS}, MIN_AVAILABLE_MB=${MIN_AVAILABLE_MB}, DEBUG=${DEBUG}"
 }
 
 probe_url() {
@@ -138,6 +139,26 @@ in_schedule() {
 	[[ $now_min -ge $on_min && $now_min -lt $off_min ]]
 }
 
+avail_mem_mb() {
+	if [[ -r /proc/meminfo ]]; then
+		awk '/^MemAvailable:/ {print int($2 / 1024); found=1; exit} END {if (!found) print 9999}' /proc/meminfo
+	else
+		echo 9999
+	fi
+}
+
+recycle_browser() {
+	log "WARNING: Low available RAM ($1 MiB < ${MIN_AVAILABLE_MB} MiB) — recycling WebKitGTK kiosk to prevent swap freeze..."
+	[[ -n "$KIOSK_PID" ]] && kill "$KIOSK_PID" 2>/dev/null || true
+	sleep 1
+	pkill -9 -f "${SCRIPT_DIR}/kiosk.py" 2>/dev/null || true
+	pkill -9 -x WebKitWebProces 2>/dev/null || true
+	pkill -9 -x WebKitNetworkPr 2>/dev/null || true
+	"$0" browser &
+	KIOSK_PID=$!
+	log "Recycled kiosk (new PID=${KIOSK_PID}, available=$(avail_mem_mb) MiB)"
+}
+
 start_children() {
 	check_server 3 2 || true
 	display_power on
@@ -180,7 +201,13 @@ run_daemon() {
 				start_children
 				active=true
 			else
-				[[ -n "$KIOSK_PID" ]] && ! kill -0 "$KIOSK_PID" 2>/dev/null && { "$0" browser & KIOSK_PID=$!; }
+				local avail_mb
+				avail_mb=$(avail_mem_mb)
+				if (( MIN_AVAILABLE_MB > 0 && avail_mb < MIN_AVAILABLE_MB )); then
+					recycle_browser "$avail_mb"
+				else
+					[[ -n "$KIOSK_PID" ]] && ! kill -0 "$KIOSK_PID" 2>/dev/null && { "$0" browser & KIOSK_PID=$!; }
+				fi
 				[[ -n "$PIR_PID" ]] && ! kill -0 "$PIR_PID" 2>/dev/null && { python3 "${SCRIPT_DIR}/pir.py" & PIR_PID=$!; }
 			fi
 		elif [[ "$active" == "true" ]]; then
