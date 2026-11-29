@@ -28,7 +28,7 @@ if [[ ! -f "${SCRIPT_DIR}/config.conf" ]]; then
 	cp "${SCRIPT_DIR}/config.conf.sample" "${SCRIPT_DIR}/config.conf"
 	echo "Created ${SCRIPT_DIR}/config.conf (edit SERVER_IP and schedule as needed)."
 fi
-chmod +x "${SCRIPT_DIR}/frame.sh" "${SCRIPT_DIR}/kiosk.py" "${SCRIPT_DIR}/pir.py"
+chmod +x "${SCRIPT_DIR}/frame.sh" "${SCRIPT_DIR}/kiosk.py" "${SCRIPT_DIR}/pir.py" "${SCRIPT_DIR}/control.py" "${SCRIPT_DIR}/update-client.sh"
 
 echo "3/5 Configuring 64MB systemd-journald cap..."
 sudo mkdir -p /etc/systemd/journald.conf.d

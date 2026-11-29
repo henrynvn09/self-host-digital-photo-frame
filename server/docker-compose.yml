@@ -54,8 +54,14 @@ services:
         condition: service_healthy
     environment:
       - TZ=${TZ:-America/Los_Angeles}
+      - API_KEY=${API_KEY:-}
+      - PI_HOST=${PI_HOST:-}
+      - PI_PORT=${PI_PORT:-8037}
+      - PAUSE_AUTO_RESUME_MINUTES=${PAUSE_AUTO_RESUME_MINUTES:-60}
+      - SHORTCUTS_DIR=/opt/magic_mirror/scripts
     volumes:
       - ./magicmirror/config:/opt/magic_mirror/config:ro
+      - ./scripts:/opt/magic_mirror/scripts:ro
     ports:
       - "${MAGICMIRROR_PORT:-8036}:8080"
     networks:

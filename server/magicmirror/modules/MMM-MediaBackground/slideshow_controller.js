@@ -14,6 +14,8 @@ const MIN_VIDEO_WINDOW_MS = 500;
 const MAX_VIDEO_WINDOW_MS = 300000;
 const DEFAULT_SHORT_VIDEO_MODE = "advance";
 const VALID_SHORT_VIDEO_MODES = new Set(["advance", "loop"]);
+const DEFAULT_PAUSE_AUTO_RESUME_MINUTES = 60;
+const MAX_PAUSE_AUTO_RESUME_MINUTES = 7 * 24 * 60;
 const DEFAULT_TRANSITION_SPEED = "1.2s";
 const DEFAULT_DATE_FORMAT = "DD-MM-YYYY dddd HH:mm";
 const DEFAULT_INFO_FIELDS = ["date", "geo", "count", "album"];
@@ -164,10 +166,25 @@ function normalizeSource(rawSource, baseSource, moduleDefaults, currentYear) {
 	};
 }
 
+function normalizePauseAutoResumeMinutes(rawVal) {
+	const candidate = rawVal !== undefined && rawVal !== null && rawVal !== ""
+		? rawVal
+		: process.env.PAUSE_AUTO_RESUME_MINUTES;
+	if (candidate === undefined || candidate === null || candidate === "") {
+		return DEFAULT_PAUSE_AUTO_RESUME_MINUTES;
+	}
+	const num = Number(candidate);
+	if (!Number.isFinite(num) || num < 0) {
+		return DEFAULT_PAUSE_AUTO_RESUME_MINUTES;
+	}
+	return Math.min(MAX_PAUSE_AUTO_RESUME_MINUTES, Math.trunc(num));
+}
+
 function normalizeConfig(rawConfig = {}, currentYear = new Date().getUTCFullYear()) {
 	const slideshowSpeed = clampInt(rawConfig.slideshowSpeed, 1000, 86400000, DEFAULT_SLIDESHOW_SPEED_MS);
 	const videoWindowMs = resolveVideoWindowMs(rawConfig, DEFAULT_VIDEO_SLIDESHOW_SPEED_MS);
 	const shortVideoMode = normalizeShortVideoMode(rawConfig.shortVideoMode);
+	const pauseAutoResumeMinutes = normalizePauseAutoResumeMinutes(rawConfig.pauseAutoResumeMinutes);
 	const videoFps = normalizeVideoFps(rawConfig.videoFps);
 	const videoMuted = rawConfig.videoMuted != null ? Boolean(rawConfig.videoMuted) : true;
 	const prefetchNext = rawConfig.prefetchNext != null ? Boolean(rawConfig.prefetchNext) : true;
@@ -237,6 +254,7 @@ function normalizeConfig(rawConfig = {}, currentYear = new Date().getUTCFullYear
 		slideshowSpeed,
 		videoWindowMs,
 		shortVideoMode,
+		pauseAutoResumeMinutes,
 		videoFps,
 		videoMuted,
 		prefetchNext,
@@ -522,6 +540,7 @@ function buildDisplayPayload(session) {
 		sourceIndex: session.activeSourceIndex,
 		previewUrl: `/mediabackground/preview/${encodeURIComponent(asset.id)}${querySuffix}`,
 		backdropUrl: `/mediabackground/backdrop/${encodeURIComponent(asset.id)}${querySuffix}`,
+		paused: Boolean(session.paused),
 		index: session.index + 1,
 		total: session.assets.length,
 		albumName: asset.albumName || "",
@@ -545,7 +564,15 @@ function buildDisplayPayload(session) {
 function createSlideshowController({ sendNotification, logger = null, nowFn = () => new Date(), randomFn = Math.random }) {
 	const sessions = new Map();
 
-	function clearTimers(session) {
+	function clearPauseAutoResumeTimer(session) {
+		if (session.pauseAutoResumeTimer) {
+			clearTimeout(session.pauseAutoResumeTimer);
+			session.pauseAutoResumeTimer = null;
+		}
+		session.pausedUntilMs = 0;
+	}
+
+	function clearTimers(session, { keepPauseTimer = false } = {}) {
 		if (session.slideTimer) {
 			clearTimeout(session.slideTimer);
 			session.slideTimer = null;
@@ -557,6 +584,9 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 		if (session.holdTimer) {
 			clearTimeout(session.holdTimer);
 			session.holdTimer = null;
+		}
+		if (!keepPauseTimer) {
+			clearPauseAutoResumeTimer(session);
 		}
 		if (session.activeWarm) {
 			session.activeWarm.abort("cancelled");
@@ -685,7 +715,7 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 	}
 
 	function scheduleNextTick(session) {
-		if (session.suspended || !session.assets.length) {
+		if (session.suspended || session.paused || !session.assets.length) {
 			return;
 		}
 		if (session.slideTimer) {
@@ -844,6 +874,125 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 		}
 	}
 
+	function getPrimarySession(identifier) {
+		if (identifier && sessions.has(identifier)) {
+			return sessions.get(identifier);
+		}
+		return sessions.values().next().value || null;
+	}
+
+	function buildStatusSnapshot(session) {
+		if (!session) {
+			return {
+				ready: false,
+				paused: false,
+				pauseAutoResumeMinutes: normalizePauseAutoResumeMinutes(undefined),
+				pausedUntilMs: 0,
+				index: 0,
+				total: 0,
+				location: "",
+				dateTimeOriginal: ""
+			};
+		}
+		const asset = session.assets[session.index] || null;
+		const exif = (asset && asset.exifInfo) || {};
+		const loc = [exif.city, exif.state, exif.country]
+			.map((p) => (typeof p === "string" ? p.trim() : ""))
+			.filter(Boolean)
+			.join(", ");
+		return {
+			ready: session.assets.length > 0,
+			paused: Boolean(session.paused),
+			pauseAutoResumeMinutes: session.config.pauseAutoResumeMinutes,
+			pausedUntilMs: session.pausedUntilMs || 0,
+			index: session.assets.length > 0 ? session.index + 1 : 0,
+			total: session.assets.length,
+			location: loc,
+			dateTimeOriginal: exif.dateTimeOriginal || (asset && (asset.localDateTime || asset.fileCreatedAt)) || ""
+		};
+	}
+
+	function armPauseAutoResume(session) {
+		clearPauseAutoResumeTimer(session);
+		const minutes = session.config.pauseAutoResumeMinutes;
+		if (!session.paused || minutes <= 0) {
+			return;
+		}
+		const delayMs = minutes * 60 * 1000;
+		session.pausedUntilMs = nowFn().getTime() + delayMs;
+		session.pauseAutoResumeTimer = setTimeout(() => {
+			session.pauseAutoResumeTimer = null;
+			session.pausedUntilMs = 0;
+			if (!session.paused) {
+				return;
+			}
+			session.paused = false;
+			sendNotification("MEDIABACKGROUND_PAUSE_STATE", {
+				identifier: session.identifier,
+				paused: false
+			});
+			scheduleNextTick(session);
+		}, delayMs);
+	}
+
+	function applyPausedState(session, nextPaused) {
+		const target = Boolean(nextPaused);
+		session.paused = target;
+		if (target) {
+			if (session.slideTimer) {
+				clearTimeout(session.slideTimer);
+				session.slideTimer = null;
+			}
+			armPauseAutoResume(session);
+		} else {
+			clearPauseAutoResumeTimer(session);
+			scheduleNextTick(session);
+		}
+		sendNotification("MEDIABACKGROUND_PAUSE_STATE", {
+			identifier: session.identifier,
+			paused: session.paused
+		});
+		return buildStatusSnapshot(session);
+	}
+
+	async function stepManual(session, direction) {
+		if (!session || session.suspended) {
+			return buildStatusSnapshot(session);
+		}
+		session.generation += 1;
+		clearTimers(session, { keepPauseTimer: true });
+
+		if (!session.assets.length) {
+			await loadAndShow(session);
+			return buildStatusSnapshot(session);
+		}
+
+		const len = session.assets.length;
+		const step = direction < 0 ? -1 : 1;
+		const nextIdx = (session.index + step + len) % len;
+		const gen = session.generation;
+
+		if (session.config.prefetchNext && session.config.coldCacheHoldMs > 0) {
+			const candidate = session.assets[nextIdx];
+			const warmEntry = startWarmOperation(session, candidate);
+			session.activeWarm = warmEntry;
+			await awaitCandidateWarm(session, warmEntry, session.config.coldCacheHoldMs);
+			if (session.suspended || session.generation !== gen) {
+				return buildStatusSnapshot(session);
+			}
+			if (session.activeWarm === warmEntry) {
+				session.activeWarm = null;
+			}
+		}
+
+		session.index = nextIdx;
+		if (session.paused) {
+			armPauseAutoResume(session);
+		}
+		dispatchCurrent(session);
+		return buildStatusSnapshot(session);
+	}
+
 	return {
 		async configure(identifier, rawConfig, serverModuleConfig = null) {
 			const now = nowFn();
@@ -860,11 +1009,14 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 					index: 0,
 					loadedAtMs: 0,
 					suspended: false,
+					paused: false,
+					pausedUntilMs: 0,
 					loading: false,
 					generation: 1,
 					slideTimer: null,
 					retryTimer: null,
 					holdTimer: null,
+					pauseAutoResumeTimer: null,
 					activeWarm: null
 				};
 				sessions.set(identifier, session);
@@ -873,10 +1025,49 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 			}
 
 			session.generation += 1;
-			clearTimers(session);
+			clearTimers(session, { keepPauseTimer: true });
 			session.config = config;
 			session.suspended = false;
+			if (session.paused) {
+				armPauseAutoResume(session);
+			}
 			await loadAndShow(session);
+		},
+
+		resolveApiKey() {
+			const session = getPrimarySession();
+			if (session && session.config && session.config.sources && session.config.sources[0] && session.config.sources[0].apiKey) {
+				return session.config.sources[0].apiKey;
+			}
+			return process.env.API_KEY || "";
+		},
+
+		getStatus(identifier) {
+			return buildStatusSnapshot(getPrimarySession(identifier));
+		},
+
+		setPaused(nextPaused, identifier) {
+			const session = getPrimarySession(identifier);
+			if (!session) {
+				return buildStatusSnapshot(null);
+			}
+			return applyPausedState(session, nextPaused);
+		},
+
+		togglePause(identifier) {
+			const session = getPrimarySession(identifier);
+			if (!session) {
+				return buildStatusSnapshot(null);
+			}
+			return applyPausedState(session, !session.paused);
+		},
+
+		async next(identifier) {
+			return stepManual(getPrimarySession(identifier), 1);
+		},
+
+		async prev(identifier) {
+			return stepManual(getPrimarySession(identifier), -1);
 		},
 
 		resolveSourceForRequest(req) {

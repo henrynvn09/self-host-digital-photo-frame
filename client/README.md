@@ -5,6 +5,8 @@ Minimal 4-file client for a **1 GB Raspberry Pi 4** (Debian 12 Bookworm, X11, 27
 ## Files
 
 - `install.sh`: One-command installer (`./install.sh`) and uninstaller (`./install.sh --uninstall`). Configures `digitalframe.service` (with `MemoryMax=650M` / `MemorySwapMax=0`), a 64 MB `journald` log cap, the Pi hardware silicon watchdog (`RuntimeWatchdogSec=15s`), and `vm.swappiness=10` to prevent microSD swap freezes.
+- `update-client.sh`: One-command updater (`./update-client.sh`) that runs `git pull --ff-only` (preserving `config.conf`), refreshes `digitalframe.service`, and restarts the WebKitGTK MagicMirror viewer — also callable remotely from your phone via `Display/05-update-pi.sh`.
+- `control.py`: Rate-limited, `API_KEY`-protected HTTP hook (`CONTROL_PORT=8037`) for remote Monitor/PIR toggles and one-tap Pi updates.
 - `frame.sh`: Unified controller (`./frame.sh daemon`, `./frame.sh browser`, `./frame.sh pir-test`, `./frame.sh check`, `./frame.sh on`, `./frame.sh off`), including automatic WebKitGTK browser recycling if `MemAvailable` drops below `MIN_AVAILABLE_MB` (`180` MiB default).
 - `kiosk.py`: Fullscreen hardware-accelerated WebKitGTK viewer with hidden cursor and 5s auto-retry.
 - `pir.py`: Event-driven GPIO 24 PIR motion sensor using Bookworm X11 DPMS (`xset dpms`) and `vcgencmd` fallback.

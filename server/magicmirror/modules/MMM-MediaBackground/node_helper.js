@@ -4,6 +4,7 @@ const NodeHelper = require("node_helper");
 const Log = require("logger");
 const { registerMediaRoutes } = require("./media_pipe");
 const { createSlideshowController } = require("./slideshow_controller");
+const { registerShortcutsAndControlRoutes } = require("./shortcuts_hub");
 
 module.exports = NodeHelper.create({
 	requiresVersion: "2.1.0",
@@ -28,6 +29,9 @@ module.exports = NodeHelper.create({
 			(req) => this.controller.resolveSourceForRequest(req),
 			Log
 		);
+		registerShortcutsAndControlRoutes(this.expressApp, this.controller, {
+			logger: Log
+		});
 		this.routesRegistered = true;
 	},
 

@@ -103,7 +103,9 @@ function computeOverlayModel(payload, config) {
 
 	const headerLines = [];
 	if (fields.includes("count") && payload.index > 0 && payload.total > 0) {
-		headerLines.push(`${payload.index} of ${payload.total}`);
+		headerLines.push(`${payload.paused ? "⏸ " : ""}${payload.index} of ${payload.total}`);
+	} else if (payload.paused) {
+		headerLines.push("⏸ Paused");
 	}
 	if (fields.includes("album") && payload.albumName && String(payload.albumName).trim().length > 0) {
 		headerLines.push(String(payload.albumName).trim());
@@ -176,9 +178,35 @@ const mediaBackgroundDefinition = {
 		}
 		this.stageEl = null;
 		this.infoEl = null;
+		this.lastPayload = null;
 		this.slotTimers = new Map();
 		this.streamNonce = 0;
 		this.initializedBackend = false;
+		this.reconnectHooked = false;
+	},
+
+	sendInitNotification() {
+		this.sendSocketNotification("MEDIABACKGROUND_INIT", {
+			identifier: this.identifier,
+			config: this.config
+		});
+		if (!this.reconnectHooked && typeof this.socket === "function") {
+			const sockWrapper = this.socket();
+			const rawSock = sockWrapper && sockWrapper.socket;
+			if (rawSock && typeof rawSock.on === "function") {
+				this.reconnectHooked = true;
+				let connectedOnce = Boolean(rawSock.connected);
+				rawSock.on("connect", () => {
+					if (connectedOnce) {
+						this.sendSocketNotification("MEDIABACKGROUND_INIT", {
+							identifier: this.identifier,
+							config: this.config
+						});
+					}
+					connectedOnce = true;
+				});
+			}
+		}
 	},
 
 	getDom() {
@@ -199,10 +227,7 @@ const mediaBackgroundDefinition = {
 
 		if (!this.initializedBackend) {
 			this.initializedBackend = true;
-			this.sendSocketNotification("MEDIABACKGROUND_INIT", {
-				identifier: this.identifier,
-				config: this.config
-			});
+			this.sendInitNotification();
 		}
 
 		return root;
@@ -360,7 +385,8 @@ const mediaBackgroundDefinition = {
 			if (!this.stageEl || slide.parentNode !== this.stageEl) {
 				return;
 			}
-			this.renderOverlay(payload);
+			this.lastPayload = Object.assign({}, payload);
+			this.renderOverlay(this.lastPayload);
 			slide.style.opacity = "1";
 
 			if (durationMs <= 0 || this.stageEl.children.length <= 1) {
@@ -417,6 +443,9 @@ const mediaBackgroundDefinition = {
 		}
 		if (notification === "MEDIABACKGROUND_DISPLAY") {
 			this.renderSlide(payload);
+		} else if (notification === "MEDIABACKGROUND_PAUSE_STATE" && this.lastPayload) {
+			this.lastPayload = Object.assign({}, this.lastPayload, { paused: Boolean(payload.paused) });
+			this.renderOverlay(this.lastPayload);
 		}
 	}
 };

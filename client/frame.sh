@@ -10,8 +10,14 @@ MONDAY_FRIDAY="${MONDAY_FRIDAY:-16:00-20:45}"
 SATURDAY_SUNDAY="${SATURDAY_SUNDAY:-08:00-20:45}"
 US_HOLIDAYS="${US_HOLIDAYS:-true}"
 MIN_AVAILABLE_MB="${MIN_AVAILABLE_MB:-180}"
+CONTROL_PORT="${CONTROL_PORT:-8037}"
+API_KEY="${API_KEY:-}"
 DEBUG="${DEBUG:-false}"
 TARGET_URL=""
+OVERRIDE_FILE="/tmp/photoframe-override-${UID}.env"
+DAEMON_PID_FILE="/tmp/photoframe-daemon-${UID}.pid"
+MONITOR_OVERRIDE="auto"
+PIR_OVERRIDE="auto"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] [INFO] $*"; }
 debug_log() {
@@ -60,6 +66,30 @@ load_config
 export DISPLAY="${DISPLAY:-:0}"
 KIOSK_PID=""
 PIR_PID=""
+CONTROL_PID=""
+SLEEP_PID=""
+
+load_overrides() {
+	MONITOR_OVERRIDE="auto"
+	PIR_OVERRIDE="auto"
+	if [[ -f "$OVERRIDE_FILE" ]]; then
+		while IFS='=' read -r k v; do
+			case "$k" in
+				MONITOR_OVERRIDE) [[ "$v" == "on" || "$v" == "off" || "$v" == "auto" ]] && MONITOR_OVERRIDE="$v" ;;
+				PIR_OVERRIDE)     [[ "$v" == "on" || "$v" == "off" || "$v" == "auto" ]] && PIR_OVERRIDE="$v" ;;
+			esac
+		done < "$OVERRIDE_FILE"
+	fi
+}
+
+clear_overrides() {
+	if [[ "$MONITOR_OVERRIDE" != "auto" || "$PIR_OVERRIDE" != "auto" ]]; then
+		log "Schedule boundary reached — resetting manual overrides (monitor=${MONITOR_OVERRIDE}, pir=${PIR_OVERRIDE}) back to auto"
+	fi
+	MONITOR_OVERRIDE="auto"
+	PIR_OVERRIDE="auto"
+	printf 'MONITOR_OVERRIDE=auto\nPIR_OVERRIDE=auto\n' > "$OVERRIDE_FILE" 2>/dev/null || true
+}
 
 display_power() {
 	local mode="$1"
@@ -159,14 +189,50 @@ recycle_browser() {
 	log "Recycled kiosk (new PID=${KIOSK_PID}, available=$(avail_mem_mb) MiB)"
 }
 
+start_pir() {
+	if [[ -z "$PIR_PID" ]] || ! kill -0 "$PIR_PID" 2>/dev/null; then
+		python3 "${SCRIPT_DIR}/pir.py" &
+		PIR_PID=$!
+		log "PIR sensor ON (PID=${PIR_PID})"
+	fi
+}
+
+stop_pir() {
+	if [[ -n "$PIR_PID" ]] && kill -0 "$PIR_PID" 2>/dev/null; then
+		kill "$PIR_PID" 2>/dev/null || true
+		log "PIR sensor OFF (manual override)"
+	fi
+	pkill -f "${SCRIPT_DIR}/pir.py" 2>/dev/null || true
+	PIR_PID=""
+}
+
+ensure_control_server() {
+	if [[ -z "${API_KEY:-}" ]]; then
+		return
+	fi
+	if [[ -z "$CONTROL_PID" ]] || ! kill -0 "$CONTROL_PID" 2>/dev/null; then
+		python3 "${SCRIPT_DIR}/control.py" &
+		CONTROL_PID=$!
+	fi
+}
+
+stop_control_server() {
+	[[ -n "$CONTROL_PID" ]] && kill "$CONTROL_PID" 2>/dev/null || true
+	pkill -f "${SCRIPT_DIR}/control.py" 2>/dev/null || true
+	CONTROL_PID=""
+}
+
 start_children() {
+	local with_pir="${1:-true}"
 	check_server 3 2 || true
 	display_power on
 	"$0" browser &
 	KIOSK_PID=$!
-	python3 "${SCRIPT_DIR}/pir.py" &
-	PIR_PID=$!
-	log "Frame ON (kiosk PID=${KIOSK_PID}, pir PID=${PIR_PID})"
+	if [[ "$with_pir" == "true" ]]; then
+		python3 "${SCRIPT_DIR}/pir.py" &
+		PIR_PID=$!
+	fi
+	log "Frame ON (kiosk PID=${KIOSK_PID}, pir PID=${PIR_PID:-disabled})"
 }
 
 stop_children() {
@@ -181,24 +247,55 @@ stop_children() {
 }
 
 run_daemon() {
-	trap 'stop_children; exit 0' INT TERM
+	echo "$$" > "$DAEMON_PID_FILE"
+	trap '[[ -n "$SLEEP_PID" ]] && kill "$SLEEP_PID" 2>/dev/null || true' USR1
+	trap '[[ -n "$SLEEP_PID" ]] && kill "$SLEEP_PID" 2>/dev/null || true; stop_control_server; stop_children; rm -f "$DAEMON_PID_FILE"; exit 0' INT TERM
 	local active=false
+	local prev_sched="init"
 	local last_reload=$SECONDS
 	log "Schedule daemon started (Mon-Fri ${MONDAY_FRIDAY}, Sat-Sun/Holidays ${SATURDAY_SUNDAY}, US_HOLIDAYS=${US_HOLIDAYS}, server ${TARGET_URL})"
 	display_power off
+	ensure_control_server
 	while true; do
 		if (( SECONDS - last_reload >= 3600 )); then
 			local prev_url="$TARGET_URL"
+			local prev_key="${API_KEY:-}"
 			load_config
 			last_reload=$SECONDS
+			if [[ "${API_KEY:-}" != "$prev_key" ]]; then
+				stop_control_server
+				ensure_control_server
+			fi
 			if [[ "$active" == "true" && "$TARGET_URL" != "$prev_url" ]]; then
 				[[ -n "$KIOSK_PID" ]] && kill "$KIOSK_PID" 2>/dev/null || true
 				pkill -f "${SCRIPT_DIR}/kiosk.py" 2>/dev/null || true
 			fi
 		fi
+
+		ensure_control_server
+		load_overrides
+
+		local sched_now=false
 		if in_schedule; then
+			sched_now=true
+		fi
+		if [[ "$prev_sched" == "init" ]]; then
+			prev_sched="$sched_now"
+		elif [[ "$sched_now" != "$prev_sched" ]]; then
+			clear_overrides
+			prev_sched="$sched_now"
+		fi
+
+		local want_active="$sched_now"
+		[[ "$MONITOR_OVERRIDE" == "on" ]] && want_active=true
+		[[ "$MONITOR_OVERRIDE" == "off" ]] && want_active=false
+
+		local want_pir=true
+		[[ "$PIR_OVERRIDE" == "off" ]] && want_pir=false
+
+		if [[ "$want_active" == "true" ]]; then
 			if [[ "$active" == "false" ]]; then
-				start_children
+				start_children "$want_pir"
 				active=true
 			else
 				local avail_mb
@@ -208,13 +305,22 @@ run_daemon() {
 				else
 					[[ -n "$KIOSK_PID" ]] && ! kill -0 "$KIOSK_PID" 2>/dev/null && { "$0" browser & KIOSK_PID=$!; }
 				fi
-				[[ -n "$PIR_PID" ]] && ! kill -0 "$PIR_PID" 2>/dev/null && { python3 "${SCRIPT_DIR}/pir.py" & PIR_PID=$!; }
+				if [[ "$want_pir" == "true" ]]; then
+					start_pir
+				else
+					stop_pir
+					display_power on
+				fi
 			fi
 		elif [[ "$active" == "true" ]]; then
 			stop_children
 			active=false
 		fi
-		sleep 30
+
+		sleep 30 &
+		SLEEP_PID=$!
+		wait "$SLEEP_PID" 2>/dev/null || true
+		SLEEP_PID=""
 	done
 }
 

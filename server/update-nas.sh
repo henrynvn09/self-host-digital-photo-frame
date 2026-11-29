@@ -44,7 +44,7 @@ if [[ -f "${STACK_DIR}/.env" ]]; then
 	PUID_VAL="$(grep -E '^PUID=' "${STACK_DIR}/.env" | tail -n1 | cut -d= -f2 | tr -d '[:space:]"'\''' || true)"
 	PGID_VAL="$(grep -E '^PGID=' "${STACK_DIR}/.env" | tail -n1 | cut -d= -f2 | tr -d '[:space:]"'\''' || true)"
 	if [[ "${PUID_VAL:-}" =~ ^[0-9]+$ && "${PGID_VAL:-}" =~ ^[0-9]+$ ]]; then
-		chown -R "${PUID_VAL}:${PGID_VAL}" "${STACK_DIR}/photo-api" "${STACK_DIR}/magicmirror" "${STACK_DIR}/docker-compose.yml" "${STACK_DIR}/update-nas.sh" "${REPO_DIR}" 2>/dev/null || true
+		chown -R "${PUID_VAL}:${PGID_VAL}" "${STACK_DIR}/photo-api" "${STACK_DIR}/magicmirror" "${STACK_DIR}/scripts" "${STACK_DIR}/docker-compose.yml" "${STACK_DIR}/update-nas.sh" "${REPO_DIR}" 2>/dev/null || true
 	fi
 fi
 

@@ -18,4 +18,8 @@ PIR_TIMEOUT_MINUTES=5
 # Recycle WebKitGTK browser if free/reclaimable RAM drops below this threshold (MiB) to prevent SD swap freezes
 MIN_AVAILABLE_MB=180
 
+# Remote Monitor & PIR HTTP hook called by Synology NAS shortcut scripts (leave API_KEY empty to disable)
+CONTROL_PORT=8037
+API_KEY=
+
 DEBUG=false

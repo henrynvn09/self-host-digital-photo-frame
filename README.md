@@ -107,16 +107,31 @@ Open **Package Center** in DSM and make sure **Container Manager** (DSM 7.2+) is
 
 ## Step 2. Set Up the Raspberry Pi (`client/`)
 
-1. Copy the client config template and set `SERVER_IP` to your NAS IP address:
+1. Copy the client config template and set `SERVER_IP` to your NAS IP address (and set `API_KEY` to match `server/.env` if you want phone Monitor/PIR controls):
    ```bash
    cd client
    cp config.conf.sample config.conf
    nano config.conf
    ```
-2. Run the installer to install WebKitGTK, GPIO packages (`python3-gpiozero`, `python3-lgpio`), and enable `digitalframe.service`:
+2. Run the installer to install WebKitGTK, GPIO packages (`python3-gpiozero`, `python3-lgpio`), hardware watchdog, and enable `digitalframe.service`:
    ```bash
    ./install.sh
    ```
+
+## Step 3. Optional: Phone Remote Control (`HTTP Shortcuts`)
+
+Control your frame from your phone (`⏮️ Back`, `⏸️ Pause/Resume`, `⏭️ Next`, `🟢 Toggle Monitor`, `🟢 Toggle PIR`, `🔄 Reset Auto`) — and add your own buttons simply by dropping `.sh` bash scripts into folders under `server/scripts/`. All endpoints enforce `API_KEY` authentication plus per-IP brute-force lockout (`429`).
+
+1. **Set `PI_HOST` in `server/.env`** to your Raspberry Pi's IP (and set the same `API_KEY` in `client/config.conf` on the Pi). Optional: set `PAUSE_AUTO_RESUME_MINUTES=60` in `server/.env` (`0` = stay paused forever until resumed).
+2. **Import into [HTTP Shortcuts](https://github.com/Waboodoo/HTTP-Shortcuts) on Android**:
+   - Open the app → menu (**⋮**) → **Import / Export > Import from URL**:
+     ```text
+     http://<nas-ip>:8036/shortcuts/export.json?apiKey=<YOUR_API_KEY>
+     ```
+   - This creates a **`Photo Frame`** category with `Slideshow` and `Display` sections, live status labels on toggle buttons, and editable `nas_url` / `api_key` variables (works on home Wi-Fi or Tailscale).
+3. **Add custom buttons anytime**:
+   - Drop any `.sh` script into `/docker/photoframe/scripts/<Section>/<my-action>.sh` in Synology **File Station**, then tap **Import from URL** again.
+   - Whatever your script prints (`echo "..."`) appears as a phone **Toast**; printing `LABEL: <new text>` dynamically renames that button on your phone (`# name:` and `# order:` header comments are optional).
 
 ## Updating Settings Later
 
