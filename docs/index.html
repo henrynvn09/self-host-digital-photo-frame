@@ -1,0 +1,1232 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Self-Hosted Digital Photo Frame — Synology NAS + Raspberry Pi + Phone Remote</title>
+  <meta name="description" content="Interactive showcase, live simulator, and setup generator for the Self-Hosted 2K Digital Photo Frame powered by Synology NAS, Raspberry Pi 4, and Android HTTP Shortcuts.">
+  <style>
+    :root {
+      --bg-light: #f6f7f9;
+      --bg-dark: #0c0e14;
+      --surface-light: #ffffff;
+      --surface-dark: #151923;
+      --surface-2-light: #eef1f6;
+      --surface-2-dark: #1d2331;
+      --text-light: #12151f;
+      --text-dark: #eef2f8;
+      --muted-light: #525b70;
+      --muted-dark: #9aa6be;
+      --border-light: rgba(18, 21, 31, 0.12);
+      --border-dark: rgba(238, 242, 248, 0.14);
+      --accent-light: #1d4ed8;
+      --accent-dark: #60a5fa;
+      --ok-light: #15803d;
+      --ok-dark: #4ade80;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-2: var(--surface-2-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --border: var(--border-light);
+      --accent: var(--accent-light);
+      --ok: var(--ok-light);
+
+      color-scheme: light dark;
+      accent-color: var(--accent);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-2: var(--surface-2-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --border: var(--border-dark);
+        --accent: var(--accent-dark);
+        --ok: var(--ok-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-2: light-dark(var(--surface-2-light), var(--surface-2-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      width: min(1140px, 100% - 2rem);
+      margin-inline: auto;
+    }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding-block: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 1rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      color: var(--text);
+    }
+    .nav-links {
+      display: flex;
+      gap: 1.1rem;
+      flex-wrap: wrap;
+      font-size: 0.92rem;
+    }
+    .nav-links a { color: var(--muted); font-weight: 500; }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    /* Hero */
+    .hero {
+      padding-block: 3rem 2rem;
+      text-align: center;
+    }
+    .pill-row {
+      display: flex;
+      justify-content: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+    }
+    .pill {
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    h1 {
+      margin: 0 auto 0.75rem;
+      max-width: 18ch;
+      font-size: clamp(1.9rem, 4vw, 3rem);
+      line-height: 1.12;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      margin: 0 auto 1.5rem;
+      max-width: 62ch;
+      color: var(--muted);
+      font-size: 1.05rem;
+    }
+    .hero-cta {
+      display: flex;
+      justify-content: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      min-block-size: 40px;
+      padding: 0.55rem 1.1rem;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      font-size: 0.92rem;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn:hover { filter: brightness(1.06); text-decoration: none; }
+
+    section { padding-block: 2.5rem; }
+    .section-head {
+      margin-bottom: 1.5rem;
+    }
+    .section-head h2 {
+      margin: 0 0 0.35rem;
+      font-size: clamp(1.4rem, 2.5vw, 1.9rem);
+      letter-spacing: -0.015em;
+    }
+    .section-head p {
+      margin: 0;
+      color: var(--muted);
+      max-width: 66ch;
+    }
+
+    /* Dual-Device Simulator */
+    .sim-grid {
+      display: grid;
+      grid-template-columns: minmax(280px, 430px) minmax(280px, 370px);
+      gap: 2rem;
+      justify-content: center;
+      align-items: start;
+    }
+    @media (max-width: 820px) {
+      .sim-grid {
+        grid-template-columns: 1fr;
+        justify-items: center;
+      }
+    }
+
+    .device-wrap {
+      width: 100%;
+      max-width: 430px;
+    }
+    .device-caption {
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 0.5rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      white-space: nowrap;
+    }
+
+    /* 9:16 Portrait Photo Frame Mockup */
+    .frame-bezel {
+      background: #111318;
+      border-radius: 18px;
+      padding: 12px;
+      box-shadow: 0 22px 50px rgba(0, 0, 0, 0.35);
+      border: 2px solid #2b303d;
+    }
+    .frame-screen {
+      position: relative;
+      aspect-ratio: 9 / 16;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #000;
+      color: #fff;
+      font-family: "Roboto Condensed", system-ui, sans-serif;
+      user-select: none;
+    }
+    .frame-sleep-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 15;
+      background: rgba(0, 0, 0, 0.94);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      color: #9ca3af;
+      font-size: 0.95rem;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease;
+    }
+    .frame-screen.is-off .frame-sleep-overlay {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .frame-backdrop {
+      position: absolute;
+      inset: 0;
+      background-size: cover;
+      background-position: center;
+      filter: blur(22px) brightness(0.68);
+      transform: scale(1.14);
+      transition: background-image 0.4s ease;
+    }
+    .frame-photo {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    .frame-photo img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    /* MagicMirror Modules inside simulator */
+    .mm-top {
+      position: relative;
+      z-index: 4;
+      display: grid;
+      grid-template-columns: 1.15fr 1fr 0.95fr;
+      gap: 6px;
+      padding: 8px;
+      font-size: 10.5px;
+      line-height: 1.25;
+    }
+    .mm-card {
+      background: rgba(0, 0, 0, 0.62);
+      border-radius: 6px;
+      padding: 6px 7px;
+    }
+    .mm-clock-date { font-size: 9.5px; color: #d1d5db; }
+    .mm-clock-time { font-size: 22px; font-weight: 700; line-height: 1.05; margin-top: 2px; }
+    .mm-world { margin-top: 4px; font-size: 10px; color: #e5e7eb; }
+    .mm-hdr {
+      font-size: 8.5px;
+      letter-spacing: 0.04em;
+      color: #cbd5e1;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+      padding-bottom: 2px;
+      margin-bottom: 3px;
+      text-transform: uppercase;
+    }
+    .mm-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: 9.5px;
+    }
+    .mm-todo-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 9.5px;
+      cursor: pointer;
+    }
+    .mm-todo-item input { margin: 0; width: 10px; height: 10px; }
+
+    .mm-info {
+      position: absolute;
+      right: 14px;
+      bottom: 84px;
+      z-index: 5;
+      background: rgba(0, 0, 0, 0.56);
+      padding: 7px 10px;
+      max-width: 72%;
+      font-size: 11px;
+      line-height: 1.3;
+      text-shadow: 0 1px 2px #000;
+    }
+    .mm-info-head {
+      font-size: 9.5px;
+      color: #d1d5db;
+      margin-bottom: 3px;
+    }
+    .mm-info-file {
+      font-size: 9.5px;
+      color: #cbd5e1;
+      margin-top: 2px;
+      word-break: break-all;
+    }
+
+    .mm-weather {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 8px;
+      z-index: 4;
+      background: rgba(0, 0, 0, 0.62);
+      border-radius: 6px;
+      padding: 6px 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+    }
+    .mm-weather-big { font-size: 20px; font-weight: 700; }
+    .mm-weather-days { display: flex; gap: 10px; text-align: center; font-size: 9px; color: #e5e7eb; }
+
+    /* Android HTTP Shortcuts Phone Mockup */
+    .phone-wrap { width: 100%; max-width: 370px; }
+    .phone-shell {
+      background: #141720;
+      color: #f3f4f6;
+      border-radius: 26px;
+      padding: 14px;
+      border: 2px solid #2b3142;
+      box-shadow: 0 22px 50px rgba(0, 0, 0, 0.35);
+      position: relative;
+    }
+    .phone-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 6px 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      margin-bottom: 10px;
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+    .phone-sec-title {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #93c5fd;
+      margin: 10px 4px 6px;
+      font-weight: 700;
+    }
+    .shortcut-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .shortcut-btn {
+      width: 100%;
+      text-align: left;
+      background: #1e2433;
+      color: #f9fafb;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 10px;
+      padding: 0.6rem 0.75rem;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      transition: background 0.12s ease, transform 0.06s ease;
+    }
+    .shortcut-btn:hover { background: #262e42; }
+    .shortcut-btn:active { transform: scale(0.99); }
+    .shortcut-name { font-size: 0.92rem; font-weight: 600; }
+    .shortcut-sub { font-size: 0.74rem; color: #9ca3af; }
+
+    .phone-toast {
+      margin-top: 10px;
+      min-height: 36px;
+      border-radius: 999px;
+      background: #272d3d;
+      color: #f9fafb;
+      font-size: 0.8rem;
+      padding: 0.45rem 0.9rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    /* Architecture Cards */
+    .cards-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.2rem;
+    }
+    .card h3 {
+      margin: 0 0 0.45rem;
+      font-size: 1.08rem;
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+    }
+    .card p { margin: 0 0 0.75rem; color: var(--muted); font-size: 0.93rem; }
+    .card ul { margin: 0; padding-left: 1.15rem; font-size: 0.9rem; color: var(--muted); }
+    .card li + li { margin-top: 0.3rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--surface-2);
+      padding: 0.12rem 0.35rem;
+      border-radius: 5px;
+    }
+
+    /* Accessible Tabs */
+    .tablist {
+      display: flex;
+      gap: 0.25rem;
+      overflow-x: auto;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 1rem;
+    }
+    .tablist [role="tab"] {
+      position: relative;
+      flex: none;
+      background: transparent;
+      border: 0;
+      padding: 0.65rem 1rem;
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .tablist [role="tab"][aria-selected="true"] {
+      color: var(--accent);
+    }
+    .tablist [role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent);
+    }
+    .panel-inner {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem;
+    }
+    .panel-inner ol { margin: 0; padding-left: 1.25rem; }
+    .panel-inner li + li { margin-top: 0.6rem; }
+
+    /* Generator Form & Copyable Outputs */
+    .gen-layout {
+      display: grid;
+      grid-template-columns: 1fr 1.15fr;
+      gap: 1.25rem;
+      align-items: start;
+    }
+    @media (max-width: 860px) {
+      .gen-layout { grid-template-columns: 1fr; }
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.85rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.2rem;
+    }
+    @media (max-width: 540px) {
+      .form-grid { grid-template-columns: 1fr; }
+    }
+    .field { display: flex; flex-direction: column; gap: 0.28rem; }
+    .field.full { grid-column: 1 / -1; }
+    .field label { font-size: 0.82rem; font-weight: 600; color: var(--muted); }
+    .field input {
+      width: 100%;
+      padding: 0.5rem 0.65rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.9rem;
+      font-family: inherit;
+    }
+    .key-row { display: flex; gap: 0.45rem; }
+    .key-row input { flex: 1; font-family: ui-monospace, monospace; }
+
+    .out-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+    .code-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.85rem 1rem;
+    }
+    .code-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.5rem;
+      gap: 0.5rem;
+    }
+    .code-title { font-size: 0.86rem; font-weight: 700; }
+    .copy { position: relative; display: inline-flex; align-items: center; gap: 0.4rem; }
+    .copy-button {
+      min-inline-size: 28px;
+      min-block-size: 28px;
+      padding: 0.28rem 0.65rem;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-button[data-copied] { border-color: var(--ok); color: var(--ok); }
+    .tip {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--ok);
+      opacity: 0;
+      transition: opacity 0.15s ease;
+    }
+    .copy-button[data-copied] + .tip,
+    .copy-button[data-failed] + .tip { opacity: 1; }
+    pre {
+      margin: 0;
+      overflow-x: auto;
+      font-size: 0.8rem;
+      line-height: 1.45;
+      background: var(--surface-2);
+      padding: 0.65rem 0.75rem;
+      border-radius: 8px;
+      color: var(--text);
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding-block: 1.75rem;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">🖼️ Self-Hosted Digital Photo Frame</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#simulator">Live Simulator</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#setup">DSM UI Setup</a>
+        <a href="#generator">Config Generator</a>
+        <a href="https://github.com/henrynvn09/self-host-digital-photo-frame" target="_blank" rel="noopener">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <section class="hero">
+      <div class="pill-row">
+        <span class="pill">Synology NAS · Docker Compose</span>
+        <span class="pill">1 GB Raspberry Pi 4 · WebKitGTK</span>
+        <span class="pill">Android HTTP Shortcuts Remote</span>
+      </div>
+      <h1>A 2K family photo frame you actually own.</h1>
+      <p>
+        Streams native photos, iPhone <code>.heic</code> with offline GPS locations, and silent videos straight from your Synology NAS to a 27-inch monitor—with calendar, to-do, weather, PIR motion sleep, and a phone remote driven by plain bash scripts.
+      </p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="#simulator">Try the Live Simulator</a>
+        <a class="btn" href="#generator">Generate .env &amp; Phone URL</a>
+      </div>
+    </section>
+
+    <section id="simulator">
+      <div class="section-head">
+        <h2>Interactive Frame + Phone Remote Simulator</h2>
+        <p>Tap any button on the Android <strong>HTTP Shortcuts</strong> phone on the right to control the 27-inch portrait frame on the left—including Pause (<code>⏸</code>), Filename overlay, and Monitor/PIR overrides.</p>
+      </div>
+
+      <div class="sim-grid">
+        <div class="device-wrap">
+          <div class="device-caption">
+            <span>27" Portrait Display (Raspberry Pi 4)</span>
+            <span id="sim-pir-badge">PIR: Active</span>
+          </div>
+          <div class="frame-bezel">
+            <div id="sim-screen" class="frame-screen">
+              <div id="sim-backdrop" class="frame-backdrop"></div>
+              <div class="frame-photo">
+                <img id="sim-img" alt="Simulated digital photo frame slide">
+              </div>
+
+              <div class="mm-top">
+                <div class="mm-card">
+                  <div class="mm-clock-date">Sunday, Nov 29, 2026</div>
+                  <div class="mm-clock-time">14:30</div>
+                  <div class="mm-world">🇻🇳 VIETNAM · 05:30 AM</div>
+                </div>
+                <div class="mm-card">
+                  <div class="mm-hdr">Cuộc hẹn sắp tới</div>
+                  <div class="mm-row"><span>Family Dinner</span><span>18:30</span></div>
+                  <div class="mm-row"><span>Trip to Cali</span><span>08/12</span></div>
+                </div>
+                <div class="mm-card">
+                  <div class="mm-hdr">Việc cần làm</div>
+                  <label class="mm-todo-item"><input type="checkbox"> Buy groceries</label>
+                  <label class="mm-todo-item"><input type="checkbox" checked> Update NAS</label>
+                </div>
+              </div>
+
+              <div class="mm-info">
+                <div id="sim-info-head" class="mm-info-head">1 OF 3</div>
+                <div id="sim-info-date">22-11-2019 Friday 22:50</div>
+                <div id="sim-info-geo">Quận Ba, Ho Chi Minh City, Vietnam</div>
+                <div id="sim-info-file" class="mm-info-file" hidden>Tet Holiday/IMG_1747.HEIC</div>
+              </div>
+
+              <div class="mm-weather">
+                <div>
+                  <div class="mm-weather-big">☀️ 22°</div>
+                  <div>28° / 12° · UV 2.4</div>
+                </div>
+                <div class="mm-weather-days">
+                  <div><div>1 PM</div><div>⛅ 25°</div></div>
+                  <div><div>4 PM</div><div>☁️ 26°</div></div>
+                  <div><div>FRI</div><div>⛅ 31°</div></div>
+                  <div><div>SAT</div><div>☀️ 24°</div></div>
+                </div>
+              </div>
+
+              <div class="frame-sleep-overlay" aria-live="polite">
+                <div style="font-size:1.5rem">🌙</div>
+                <div>Monitor Off (DPMS Sleep)</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="phone-wrap">
+          <div class="device-caption">
+            <span>Android Phone (HTTP Shortcuts)</span>
+            <span>LAN / Tailscale</span>
+          </div>
+          <div class="phone-shell">
+            <div class="phone-bar">
+              <span>Photo Frame</span>
+              <span style="font-size:0.75rem;color:#9ca3af">⋮</span>
+            </div>
+
+            <div class="phone-sec-title">Slideshow</div>
+            <div class="shortcut-list">
+              <button type="button" class="shortcut-btn" data-action="prev">
+                <span class="shortcut-name">⏮️ Previous Photo</span>
+                <span class="shortcut-sub">Slideshow/01-prev.sh</span>
+              </button>
+              <button type="button" class="shortcut-btn" id="btn-pause" data-action="pause">
+                <span class="shortcut-name" id="lbl-pause">▶️ Slideshow: Playing</span>
+                <span class="shortcut-sub">Slideshow/02-toggle-pause.sh</span>
+              </button>
+              <button type="button" class="shortcut-btn" data-action="next">
+                <span class="shortcut-name">⏭️ Next Photo</span>
+                <span class="shortcut-sub">Slideshow/03-next.sh</span>
+              </button>
+              <button type="button" class="shortcut-btn" id="btn-file" data-action="filename">
+                <span class="shortcut-name" id="lbl-file">🏷️ Filename: Hidden</span>
+                <span class="shortcut-sub">Slideshow/04-toggle-filename.sh</span>
+              </button>
+            </div>
+
+            <div class="phone-sec-title">Display</div>
+            <div class="shortcut-list">
+              <button type="button" class="shortcut-btn" data-action="monitor">
+                <span class="shortcut-name" id="lbl-mon">🟢 Monitor: ON</span>
+                <span class="shortcut-sub">Display/01-toggle-monitor.sh</span>
+              </button>
+              <button type="button" class="shortcut-btn" data-action="pir">
+                <span class="shortcut-name" id="lbl-pir">🟢 PIR: ON</span>
+                <span class="shortcut-sub">Display/02-toggle-pir.sh</span>
+              </button>
+              <button type="button" class="shortcut-btn" data-action="reset">
+                <span class="shortcut-name">🔄 Reset to Auto Schedule</span>
+                <span class="shortcut-sub">Display/03-reset-auto.sh</span>
+              </button>
+              <button type="button" class="shortcut-btn" data-action="sync">
+                <span class="shortcut-name">📡 Sync Status</span>
+                <span class="shortcut-sub">Display/04-sync-status.sh</span>
+              </button>
+              <button type="button" class="shortcut-btn" data-action="update">
+                <span class="shortcut-name">⬆️ Update &amp; Restart Pi</span>
+                <span class="shortcut-sub">Display/05-update-pi.sh</span>
+              </button>
+            </div>
+
+            <div id="phone-toast" class="phone-toast" role="status" aria-live="polite">
+              Tap any shortcut above to test it live
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="section-head">
+        <h2>How the Pieces Fit Together</h2>
+        <p>Heavy work stays on the Synology NAS; the 1 GB Raspberry Pi stays cool, quiet, and freeze-free.</p>
+      </div>
+      <div class="cards-3">
+        <article class="card">
+          <h3>🗄️ Synology NAS (<code>server/</code>)</h3>
+          <p>Runs two containers in <code>docker-compose.yml</code> (~150 MB RAM total) on a private bridge network.</p>
+          <ul>
+            <li><strong><code>photo-api</code> (Go)</strong>: Mounts Synology Photos read-only (<code>:ro</code>), parses iPhone <code>.heic</code> EXIF/GPS, reverse-geocodes offline via GeoNames, and caches previews in 1 GB RAM.</li>
+            <li><strong><code>magicmirror</code></strong>: Serves dashboard + live-reloads <code>config.js</code>/<code>custom.css</code> in 2s.</li>
+            <li><strong><code>scripts/</code> Hub</strong>: Turns folders of <code>.sh</code> scripts into a rate-limited API + live <code>HTTP Shortcuts</code> JSON export.</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>🍓 Raspberry Pi 4 (<code>client/</code>)</h3>
+          <p>Minimal WebKitGTK fullscreen kiosk without Electron or Chromium bloat.</p>
+          <ul>
+            <li><strong>Schedule + US Holidays</strong>: Separate weekday, weekend, and automatic US federal holiday hours (<code>US_HOLIDAYS=true</code>).</li>
+            <li><strong>PIR Motion Sensor</strong>: GPIO pin 24 sleeps HDMI via X11 DPMS after idle timeout.</li>
+            <li><strong>Freeze-Proofing</strong>: Low-RAM browser recycler (<code>MIN_AVAILABLE_MB=180</code>), zero-swap cgroup cap, and 15s hardware watchdog.</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>📱 Phone Remote (<code>HTTP Shortcuts</code>)</h3>
+          <p>One URL import creates all buttons on Android with live status labels—no custom APK needed.</p>
+          <ul>
+            <li><strong>Dynamic Labels</strong>: Buttons auto-sync <code>Playing/Paused</code>, <code>Filename: Hidden/Shown</code>, <code>Monitor</code>, and <code>PIR</code> state.</li>
+            <li><strong>Folder-Driven</strong>: Drop any <code>.sh</code> file in <code>/docker/photoframe/scripts/&lt;Section&gt;/</code> and re-import.</li>
+            <li><strong>Brute-Force Guard</strong>: Constant-time <code>API_KEY</code> check + 5-strike 15-minute <code>429</code> lockout on both NAS and Pi.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section id="setup">
+      <div class="section-head">
+        <h2>Step-by-Step Setup</h2>
+        <p>No SSH required on Synology DSM for initial setup—everything runs through File Station, Container Manager, and Task Scheduler.</p>
+      </div>
+
+      <div class="tabs">
+        <div class="tablist" role="tablist" aria-label="Setup Steps">
+          <button type="button" role="tab" id="tab-nas" aria-selected="true">1. Synology NAS (DSM UI)</button>
+          <button type="button" role="tab" id="tab-pi" aria-selected="false">2. Raspberry Pi Client</button>
+          <button type="button" role="tab" id="tab-phone" aria-selected="false">3. Phone Shortcuts</button>
+        </div>
+
+        <div role="tabpanel" id="panel-nas" aria-labelledby="tab-nas" tabindex="0">
+          <div class="panel-inner">
+            <ol>
+              <li>Install <strong>Container Manager</strong> from Synology <strong>Package Center</strong>.</li>
+              <li>Use the <a href="#generator">Config Generator</a> below to create <code>.env</code> on your computer (DSM Text Editor cannot save dot-prefixed filenames), and fill in <code>server/magicmirror/config/config.js</code>.</li>
+              <li>In DSM <strong>File Station</strong>, create <code>/docker/photoframe</code> and <code>/docker/photoframe/data</code>, then upload <code>server/</code> contents into <code>/docker/photoframe</code>.</li>
+              <li>Open <strong>Container Manager &gt; Project &gt; Create</strong> → Name: <code>photoframe</code>, Path: <code>/docker/photoframe</code>, Source: <strong>Use existing docker-compose.yml</strong> → <strong>Done</strong>.</li>
+              <li><em>Optional 1-click updates:</em> Create a <code>root</code> Task Scheduler script running <code>bash /volume1/docker/photoframe/update-nas.sh</code>.</li>
+            </ol>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-pi" aria-labelledby="tab-pi" hidden="until-found">
+          <div class="panel-inner">
+            <ol>
+              <li>Clone the repo on your Raspberry Pi: <code>git clone https://github.com/henrynvn09/self-host-digital-photo-frame.git</code>.</li>
+              <li>Copy <code>client/config.conf.sample</code> to <code>client/config.conf</code> and paste the generated config below (matching <code>API_KEY</code> enables remote Monitor/PIR control on port <code>8037</code>).</li>
+              <li>Run <code>cd self-host-digital-photo-frame/client &amp;&amp; ./install.sh</code> to install WebKitGTK, GPIO packages, hardware watchdog, and start <code>digitalframe.service</code>.</li>
+              <li>Later, update anytime with <code>./update-client.sh</code> or the <strong>⬆️ Update &amp; Restart Pi</strong> button on your phone.</li>
+            </ol>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-phone" aria-labelledby="tab-phone" hidden="until-found">
+          <div class="panel-inner">
+            <ol>
+              <li>Install <a href="https://github.com/Waboodoo/HTTP-Shortcuts" target="_blank" rel="noopener">HTTP Shortcuts</a> on Android.</li>
+              <li>Open <strong>⋮ &gt; Import / Export &gt; Import from URL</strong> and paste the generated URL below.</li>
+              <li><strong>Re-importing after updates:</strong> HTTP Shortcuts grays out <em>Delete</em> and <em>Hide</em> when only one category exists. Choose <strong>Replace</strong> on import, or tap <code>+</code> to create a temporary category, delete the old <code>Photo Frame</code>, re-import, and delete the temporary category.</li>
+              <li>Drop any custom <code>.sh</code> script into <code>/docker/photoframe/scripts/&lt;Section&gt;/</code> to add new phone buttons automatically.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="generator">
+      <div class="section-head">
+        <h2>Client-Side Config &amp; Phone URL Generator</h2>
+        <p>Everything stays in your browser—fill in your home IPs and generate ready-to-paste files.</p>
+      </div>
+
+      <div class="gen-layout">
+        <div class="form-grid">
+          <div class="field">
+            <label for="g-nas-ip">Synology NAS IP</label>
+            <input id="g-nas-ip" type="text" value="192.168.4.45">
+          </div>
+          <div class="field">
+            <label for="g-pi-ip">Raspberry Pi IP (<code>PI_HOST</code>)</label>
+            <input id="g-pi-ip" type="text" value="192.168.4.61">
+          </div>
+          <div class="field full">
+            <label for="g-api-key">Shared <code>API_KEY</code> (letters &amp; numbers only — avoid <code>$</code>)</label>
+            <div class="key-row">
+              <input id="g-api-key" type="text" value="myPhotoFrameKey2026">
+              <button type="button" class="btn" id="btn-gen-key">Generate</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="g-photos">NAS <code>PHOTOS_PATH</code></label>
+            <input id="g-photos" type="text" value="/volume1/photo">
+          </div>
+          <div class="field">
+            <label for="g-tz">Timezone (<code>TZ</code>)</label>
+            <input id="g-tz" type="text" value="America/Los_Angeles">
+          </div>
+          <div class="field">
+            <label for="g-monfri">Weekday Hours</label>
+            <input id="g-monfri" type="text" value="16:00-20:45">
+          </div>
+          <div class="field">
+            <label for="g-satsun">Weekend / US Holiday Hours</label>
+            <input id="g-satsun" type="text" value="08:00-20:45">
+          </div>
+        </div>
+
+        <div class="out-stack">
+          <div class="code-card">
+            <div class="code-head">
+              <span class="code-title">1. <code>server/.env</code></span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="out-env" aria-label="Copy server .env">Copy</button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre id="out-env"></pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head">
+              <span class="code-title">2. <code>client/config.conf</code></span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="out-conf" aria-label="Copy client config.conf">Copy</button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre id="out-conf"></pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head">
+              <span class="code-title">3. HTTP Shortcuts Import URL</span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="out-url" aria-label="Copy HTTP Shortcuts import URL">Copy</button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre id="out-url"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      MIT License · <a href="https://github.com/henrynvn09/self-host-digital-photo-frame" target="_blank" rel="noopener">henrynvn09/self-host-digital-photo-frame</a>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      // 1. Offline SVG scenes for the Live Simulator
+      function makeSceneUri(title, subtitle, c1, c2, c3) {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="${c1}"/>
+              <stop offset="60%" stop-color="${c2}"/>
+              <stop offset="100%" stop-color="${c3}"/>
+            </linearGradient>
+          </defs>
+          <rect width="900" height="600" fill="url(#sky)"/>
+          <circle cx="690" cy="145" r="56" fill="rgba(255,248,214,0.85)"/>
+          <path d="M0,420 Q220,310 450,395 T900,370 L900,600 L0,600 Z" fill="rgba(15,23,42,0.52)"/>
+          <path d="M0,480 Q280,410 560,465 T900,450 L900,600 L0,600 Z" fill="rgba(10,15,28,0.78)"/>
+          <text x="48" y="535" fill="rgba(255,255,255,0.86)" font-family="system-ui,sans-serif" font-size="34" font-weight="700">${title}</text>
+          <text x="48" y="568" fill="rgba(255,255,255,0.68)" font-family="system-ui,sans-serif" font-size="20">${subtitle}</text>
+        </svg>`;
+        return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+      }
+
+      const slides = [
+        {
+          date: "22-11-2019 Friday 22:50",
+          geo: "Quận Ba, Ho Chi Minh City, Vietnam",
+          file: "Tet Holiday/IMG_1747.HEIC",
+          img: makeSceneUri("Saigon Night Market", "2K HEIC · Offline GeoNames GPS", "#1e1b4b", "#be185d", "#f59e0b")
+        },
+        {
+          date: "04-07-2025 Friday 18:12",
+          geo: "Cypress, California, United States",
+          file: "Summer 2025/IMG_4092.HEIC",
+          img: makeSceneUri("Golden Hour Backyard", "2K HEIC · Anniversary Pool", "#0f172a", "#0284c7", "#38bdf8")
+        },
+        {
+          date: "11-11-2023 Saturday 12:00",
+          geo: "Dallas, Texas, United States",
+          file: "Family Wedding/DSC_8810.JPG",
+          img: makeSceneUri("Wedding Celebration", "2K JPEG · Blurred Backdrop", "#311042", "#7e22ce", "#ec4899")
+        }
+      ];
+
+      const state = {
+        idx: 0,
+        paused: false,
+        showFile: false,
+        monitorOn: true,
+        pirOn: true
+      };
+
+      const elBackdrop = document.getElementById("sim-backdrop");
+      const elImg = document.getElementById("sim-img");
+      const elHead = document.getElementById("sim-info-head");
+      const elDate = document.getElementById("sim-info-date");
+      const elGeo = document.getElementById("sim-info-geo");
+      const elFile = document.getElementById("sim-info-file");
+      const elScreen = document.getElementById("sim-screen");
+      const elPirBadge = document.getElementById("sim-pir-badge");
+      const elToast = document.getElementById("phone-toast");
+      const lblPause = document.getElementById("lbl-pause");
+      const lblFile = document.getElementById("lbl-file");
+      const lblMon = document.getElementById("lbl-mon");
+      const lblPir = document.getElementById("lbl-pir");
+
+      function renderSim() {
+        const s = slides[state.idx];
+        elImg.src = s.img;
+        elBackdrop.style.backgroundImage = `url("${s.img}")`;
+        elHead.textContent = `${state.paused ? "⏸ " : ""}${state.idx + 1} OF ${slides.length}`;
+        elDate.textContent = s.date;
+        elGeo.textContent = s.geo;
+        elFile.textContent = s.file;
+        elFile.hidden = !state.showFile;
+        elScreen.classList.toggle("is-off", !state.monitorOn);
+        elPirBadge.textContent = state.pirOn ? "PIR: Active" : "PIR: Disabled";
+
+        lblPause.textContent = state.paused ? "⏸️ Slideshow: Paused" : "▶️ Slideshow: Playing";
+        lblFile.textContent = state.showFile ? "🏷️ Filename: Shown" : "🏷️ Filename: Hidden";
+        lblMon.textContent = state.monitorOn ? "🟢 Monitor: ON" : "⚫ Monitor: OFF (override)";
+        lblPir.textContent = state.pirOn ? "🟢 PIR: ON" : "⚪ PIR: OFF (override)";
+      }
+
+      function toast(msg) {
+        elToast.textContent = msg;
+      }
+
+      document.querySelector(".phone-shell").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-action]");
+        if (!btn) return;
+        const action = btn.dataset.action;
+        if (action === "prev") {
+          state.idx = (state.idx - 1 + slides.length) % slides.length;
+          toast(`⏮️ ${state.idx + 1} of ${slides.length} — ${slides[state.idx].geo}`);
+        } else if (action === "next") {
+          state.idx = (state.idx + 1) % slides.length;
+          toast(`⏭️ ${state.idx + 1} of ${slides.length} — ${slides[state.idx].geo}`);
+        } else if (action === "pause") {
+          state.paused = !state.paused;
+          toast(state.paused ? `⏸️ Paused on ${state.idx + 1} of ${slides.length} (auto-resumes in 60m)` : `▶️ Resumed (${state.idx + 1} of ${slides.length})`);
+        } else if (action === "filename") {
+          state.showFile = !state.showFile;
+          toast(state.showFile ? `🏷️ Showing ${slides[state.idx].file}` : "🏷️ Filename hidden");
+        } else if (action === "monitor") {
+          state.monitorOn = !state.monitorOn;
+          toast(state.monitorOn ? "🟢 Monitor forced ON (resets at next schedule)" : "⚫ Monitor forced OFF (resets at next schedule)");
+        } else if (action === "pir") {
+          state.pirOn = !state.pirOn;
+          toast(state.pirOn ? "🟢 PIR motion sleep ENABLED" : "⚪ PIR motion sleep DISABLED (screen stays awake)");
+        } else if (action === "reset") {
+          state.monitorOn = true;
+          state.pirOn = true;
+          toast("🔄 Reset Monitor & PIR to automatic schedule");
+        } else if (action === "sync") {
+          toast("📡 Synced all button status labels");
+        } else if (action === "update") {
+          toast("⬆️ Pulling latest code & restarting Pi viewer...");
+        }
+        renderSim();
+      });
+
+      setInterval(() => {
+        if (!state.paused && state.monitorOn) {
+          state.idx = (state.idx + 1) % slides.length;
+          renderSim();
+        }
+      }, 6500);
+      renderSim();
+
+      // 2. Accessible Tabs (with ArrowLeft/ArrowRight + until-found beforematch)
+      const tablist = document.querySelector('[role="tablist"]');
+      const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+      const panels = [...document.querySelectorAll('[role="tabpanel"]')];
+
+      function selectTab(nextTab, { focus = false } = {}) {
+        for (const t of tabs) {
+          const active = t === nextTab;
+          t.setAttribute("aria-selected", String(active));
+          t.tabIndex = active ? 0 : -1;
+        }
+        for (const p of panels) {
+          const active = p.getAttribute("aria-labelledby") === nextTab.id;
+          if (active) {
+            p.removeAttribute("hidden");
+            p.tabIndex = 0;
+          } else {
+            p.setAttribute("hidden", "until-found");
+            p.removeAttribute("tabindex");
+          }
+        }
+        if (focus) {
+          nextTab.focus();
+          nextTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      }
+
+      tabs.forEach((t, i) => {
+        t.tabIndex = i === 0 ? 0 : -1;
+        t.addEventListener("click", () => selectTab(t));
+        t.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowRight") selectTab(tabs[(i + 1) % tabs.length], { focus: true });
+          else if (e.key === "ArrowLeft") selectTab(tabs[(i - 1 + tabs.length) % tabs.length], { focus: true });
+          else if (e.key === "Home") selectTab(tabs[0], { focus: true });
+          else if (e.key === "End") selectTab(tabs[tabs.length - 1], { focus: true });
+        });
+      });
+
+      panels.forEach((p) => {
+        p.addEventListener("beforematch", () => {
+          const tab = document.getElementById(p.getAttribute("aria-labelledby"));
+          if (tab) selectTab(tab);
+        });
+      });
+
+      // 3. Config & URL Generator
+      const gNasIp = document.getElementById("g-nas-ip");
+      const gPiIp = document.getElementById("g-pi-ip");
+      const gKey = document.getElementById("g-api-key");
+      const gPhotos = document.getElementById("g-photos");
+      const gTz = document.getElementById("g-tz");
+      const gMonFri = document.getElementById("g-monfri");
+      const gSatSun = document.getElementById("g-satsun");
+      const outEnv = document.getElementById("out-env");
+      const outConf = document.getElementById("out-conf");
+      const outUrl = document.getElementById("out-url");
+
+      function updateGenerator() {
+        const nas = gNasIp.value.trim() || "192.168.4.45";
+        const pi = gPiIp.value.trim() || "192.168.4.61";
+        const key = (gKey.value.trim() || "myPhotoFrameKey2026").replace(/\$/g, "");
+        const photos = gPhotos.value.trim() || "/volume1/photo";
+        const tz = gTz.value.trim() || "America/Los_Angeles";
+        const monfri = gMonFri.value.trim() || "16:00-20:45";
+        const satsun = gSatSun.value.trim() || "08:00-20:45";
+
+        outEnv.textContent = [
+          "PUID=1026",
+          "PGID=100",
+          `TZ=${tz}`,
+          `PHOTOS_PATH=${photos}`,
+          "DATA_PATH=/volume1/docker/photoframe/data",
+          `API_KEY=${key}`,
+          "MAX_WIDTH=1600",
+          "MAX_HEIGHT=1600",
+          "MAGICMIRROR_PORT=8036",
+          "PAUSE_AUTO_RESUME_MINUTES=60",
+          `PI_HOST=${pi}`,
+          "PI_PORT=8037"
+        ].join("\n");
+
+        outConf.textContent = [
+          `SERVER_IP=${nas}`,
+          "SERVER_PORT=8036",
+          `MONDAY_FRIDAY=${monfri}`,
+          `SATURDAY_SUNDAY=${satsun}`,
+          "US_HOLIDAYS=true",
+          "PIR_GPIO_PIN=24",
+          "PIR_TIMEOUT_MINUTES=5",
+          "MIN_AVAILABLE_MB=180",
+          "CONTROL_PORT=8037",
+          `API_KEY=${key}`,
+          "DEBUG=false"
+        ].join("\n");
+
+        outUrl.textContent = `http://${nas}:8036/shortcuts/export.json?apiKey=${encodeURIComponent(key)}`;
+      }
+
+      document.getElementById("btn-gen-key").addEventListener("click", () => {
+        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+        const bytes = new Uint8Array(32);
+        crypto.getRandomValues(bytes);
+        gKey.value = Array.from(bytes, (b) => chars[b % chars.length]).join("");
+        updateGenerator();
+      });
+
+      [gNasIp, gPiIp, gKey, gPhotos, gTz, gMonFri, gSatSun].forEach((inp) => {
+        inp.addEventListener("input", updateGenerator);
+      });
+      updateGenerator();
+
+      // 4. Accessible Copy Buttons (Invoker Commands + click fallback)
+      const copyTimers = new WeakMap();
+      let lastCopiedMsg = "";
+
+      function reportCopy(button, ok) {
+        const tip = button.nextElementSibling;
+        clearTimeout(copyTimers.get(button));
+        button.removeAttribute("data-copied");
+        button.removeAttribute("data-failed");
+        let msg = ok ? "Copied" : "Copy failed";
+        if (msg === lastCopiedMsg) msg += "\u00A0";
+        lastCopiedMsg = msg;
+        tip.textContent = "";
+        void button.offsetWidth;
+        button.setAttribute(ok ? "data-copied" : "data-failed", "");
+        requestAnimationFrame(() => { tip.textContent = msg; });
+        copyTimers.set(button, setTimeout(() => {
+          button.removeAttribute("data-copied");
+          button.removeAttribute("data-failed");
+          tip.textContent = "";
+        }, 2000));
+      }
+
+      async function copyTarget(button, target) {
+        if (!target) return;
+        const text = target.matches("input, textarea") ? target.value : target.innerText.trim();
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          reportCopy(button, true);
+        } catch {
+          reportCopy(button, false);
+        }
+      }
+
+      document.addEventListener("command", (event) => {
+        if (event.command && event.command.startsWith("--copy")) {
+          copyTarget(event.source, event.target);
+        }
+      }, true);
+
+      if (!("CommandEvent" in window)) {
+        document.addEventListener("click", (event) => {
+          if (event.defaultPrevented) return;
+          const btn = event.target.closest('button[command^="--copy"]');
+          if (!btn) return;
+          const target = document.getElementById(btn.getAttribute("commandfor"));
+          if (target) copyTarget(btn, target);
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

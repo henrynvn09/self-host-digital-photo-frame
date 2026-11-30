@@ -2,6 +2,8 @@
 
 A lightweight, self-hosted digital photo frame for a 27-inch 2K monitor powered by a Synology NAS (`server/`) and a Raspberry Pi (`client/`). It displays native 2K photos and silent videos from your NAS alongside Google Calendar, a Google Sheets to-do checklist, weather, world clock, and PIR motion sensor power control.
 
+👉 **[Interactive Showcase, Live Simulator & Config Generator (`docs/index.html`)](https://henrynvn09.github.io/self-host-digital-photo-frame/)**
+
 <img src="https://github.com/user-attachments/assets/06a367d3-47bb-4454-9f28-7fd8bd04826f" height="500">
 
 ## Features
