@@ -19,8 +19,11 @@ A lightweight, self-hosted digital photo frame for a 27-inch 2K monitor powered 
 - ⚡ **Instant Config Reload** — Edits to `config.js` or `custom.css` reload connected displays automatically within 2 seconds without restarting Docker; newly added NAS photos and videos appear automatically on background scans (every 30 minutes by default).
 
 ### Raspberry Pi Display
-- 👋 **PIR Motion & Daily Schedule** — Automatically wakes and sleeps the monitor using a GPIO pin 24 motion sensor within separate weekday and weekend active hours.
-- 🪶 **Lightweight & Self-Healing** — Runs smoothly on a 1 GB Raspberry Pi 4 in a minimal WebKitGTK kiosk (all video decoding happens on the NAS, so zero extra codecs are needed on the Pi) with automatic systemd recovery.
+- 👋 **PIR Motion, Daily Schedule & US Holidays** — Automatically wakes and sleeps the monitor using a GPIO pin 24 motion sensor within weekday, weekend, and US federal holiday (`US_HOLIDAYS=true`) active hours.
+- 🪶 **Lightweight & Freeze-Proof** — Runs smoothly on a 1 GB Raspberry Pi 4 in a minimal WebKitGTK kiosk (all video decoding happens on the NAS, so zero extra codecs are needed on the Pi) with a low-RAM browser recycler (`MIN_AVAILABLE_MB=180`), `vm.swappiness=10`, and a 15-second hardware watchdog.
+
+### Phone Remote Control
+- 📱 **HTTP Shortcuts Integration** — Control the slideshow (`⏮️ Back`, `⏸️ Pause/Resume`, `⏭️ Next`, `🏷️ Show/Hide Filename`), toggle Pi Monitor & PIR overrides, and trigger one-tap Pi updates right from Android [HTTP Shortcuts](https://github.com/Waboodoo/HTTP-Shortcuts), with live button status labels (`SYNC:`) and per-IP brute-force rate limiting.
 
 ## Architecture
 
@@ -50,7 +53,7 @@ Open **Package Center** in DSM and make sure **Container Manager** (DSM 7.2+) is
      - Personal Space: `/volume1/homes/<your-username>/Photos`
      *(Tip: in DSM **File Station**, right-click your photos folder → **Properties** → check **Location**.)*
    - `DATA_PATH` — set to `/volume1/docker/photoframe/data`.
-   - `API_KEY` — change to any random secret string (you will paste this same value in step 2).
+   - `API_KEY` — change to any random secret string using **letters and numbers only** (avoid `$`, which Docker Compose `.env` treats as variable interpolation; you will paste this same value in step 2).
    - `TZ` — set to your timezone (for example `America/Los_Angeles`).
    - `PUID` / `PGID` — keep the default `1026` / `100` (works for most Synology admin accounts).
      <details>
@@ -120,7 +123,7 @@ Open **Package Center** in DSM and make sure **Container Manager** (DSM 7.2+) is
 
 ## Step 3. Optional: Phone Remote Control (`HTTP Shortcuts`)
 
-Control your frame from your phone (`⏮️ Back`, `⏸️ Pause/Resume`, `⏭️ Next`, `🏷️ Filename` (show/hide `<parent folder>/<file name>` under the photo location), `🟢 Toggle Monitor`, `🟢 Toggle PIR`, `🔄 Reset Auto`) — and add your own buttons simply by dropping `.sh` bash scripts into folders under `server/scripts/`. All endpoints enforce `API_KEY` authentication plus per-IP brute-force lockout (`429`).
+Control your frame from your phone (`⏮️ Previous Photo`, `⏸️ Slideshow: Playing/Paused`, `⏭️ Next Photo`, `🏷️ Filename: Hidden/Shown`, `🟢 Monitor: ON/OFF`, `🟢 PIR: ON/OFF`, `🔄 Reset to Auto Schedule`, `📡 Sync Status`, `⬆️ Update & Restart Pi`) — and add your own buttons simply by dropping `.sh` bash scripts into folders under `server/scripts/`. All NAS and Pi control endpoints enforce `API_KEY` authentication plus per-IP brute-force lockout (5 failed attempts → 15-minute `429` lockout, max 30 req/min).
 
 1. **Set `PI_HOST` in `server/.env`** to your Raspberry Pi's IP (and set the same `API_KEY` in `client/config.conf` on the Pi). Optional: set `PAUSE_AUTO_RESUME_MINUTES=60` in `server/.env` (`0` = stay paused forever until resumed).
 2. **Import into [HTTP Shortcuts](https://github.com/Waboodoo/HTTP-Shortcuts) on Android**:
@@ -128,10 +131,11 @@ Control your frame from your phone (`⏮️ Back`, `⏸️ Pause/Resume`, `⏭�
      ```text
      http://<nas-ip>:8036/shortcuts/export.json?apiKey=<YOUR_API_KEY>
      ```
-   - This creates a **`Photo Frame`** category with `Slideshow` and `Display` sections, live status labels on toggle buttons, and editable `nas_url` / `api_key` variables (works on home Wi-Fi or Tailscale).
+   - This creates a **`Photo Frame`** category with `Slideshow` and `Display` sections, live status labels on toggle buttons (auto-synced on app open), and editable `nas_url` / `api_key` variables (works on home Wi-Fi or Tailscale).
+   - **Tip when re-importing after updates**: HTTP Shortcuts grays out **Delete** and **Hide** when you only have a single category. To replace the old `Photo Frame` category cleanly, either choose **Replace** during import (if you have no other shortcuts to keep), or tap **`+`** in **Categories** to create a temporary `Temp` category → delete the old `Photo Frame` → import from URL → delete `Temp`.
 3. **Add custom buttons anytime**:
-   - Drop any `.sh` script into `/docker/photoframe/scripts/<Section>/<my-action>.sh` in Synology **File Station**, then tap **Import from URL** again.
-   - Whatever your script prints (`echo "..."`) appears as a phone **Toast**; printing `LABEL: <new text>` dynamically renames that button on your phone (`# name:` and `# order:` header comments are optional).
+   - Drop any `.sh` script into `/docker/photoframe/scripts/<Section>/<my-action>.sh` in Synology **File Station**, then re-import from URL.
+   - Whatever your script prints (`echo "..."`) appears as a phone **Toast**; printing `LABEL: <new text>` dynamically renames that button on your phone (`# name:`, `# order:`, `# description:`, and `# run_on_app_start: true` comments are optional).
 
 ## Updating Settings Later
 
@@ -142,8 +146,10 @@ Control your frame from your phone (`⏮️ Back`, `⏸️ Pause/Resume`, `⏭�
 | Add or edit calendar events | Your Google Calendar | Updates on screen within 1 minute |
 | Widget URLs, poll intervals, slideshow speed/mode, or weather location | `server/magicmirror/config/config.js` | Live-reloads connected displays automatically within 2 seconds |
 | Font sizes, margins, or card opacity | `server/magicmirror/config/custom.css` | Live-reloads connected displays automatically within 2 seconds |
-| Display active hours (`MONDAY_FRIDAY`, `SATURDAY_SUNDAY`) or PIR timeout (`PIR_TIMEOUT_MINUTES`) | `client/config.conf` | Reloads automatically on the Pi every hour (or immediately with `sudo systemctl restart digitalframe.service`) |
-| NAS photo folder path or cache size | `server/.env` | In **Container Manager > Project > photoframe**, click **Action > Build** (or run `docker compose up -d` in `server/`) |
+| Display active hours (`MONDAY_FRIDAY`, `SATURDAY_SUNDAY`, `US_HOLIDAYS`) or PIR timeout (`PIR_TIMEOUT_MINUTES`) | `client/config.conf` | Reloads automatically on the Pi every hour (or immediately with `sudo systemctl restart digitalframe.service`) |
+| NAS photo folder path, `PI_HOST`, or cache size | `server/.env` | In **Container Manager > Project > photoframe**, click **Action > Build** (or run `docker compose up -d` in `server/`) |
+| Pull latest NAS updates from GitHub | `server/update-nas.sh` | Click **Run** on your `Update Photoframe` task in **DSM > Task Scheduler** |
+| Pull latest Pi updates & restart viewer | `client/update-client.sh` | Tap **⬆️ Update & Restart Pi** on your phone, or run `./client/update-client.sh` on the Pi |
 
 ## Folder Guides
 
