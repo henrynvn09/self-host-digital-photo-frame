@@ -6,10 +6,11 @@ SERVICE_PATH="/etc/systemd/system/digitalframe.service"
 JOURNAL_CONF="/etc/systemd/journald.conf.d/digitalframe.conf"
 WATCHDOG_CONF="/etc/systemd/system.conf.d/digitalframe-watchdog.conf"
 SYSCTL_CONF="/etc/sysctl.d/99-digitalframe.conf"
+WIFI_CONF="/etc/NetworkManager/conf.d/99-digitalframe-wifi.conf"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
 	sudo systemctl disable --now digitalframe.service 2>/dev/null || true
-	sudo rm -f "$SERVICE_PATH" "$JOURNAL_CONF" "$WATCHDOG_CONF" "$SYSCTL_CONF"
+	sudo rm -f "$SERVICE_PATH" "$JOURNAL_CONF" "$WATCHDOG_CONF" "$SYSCTL_CONF" "$WIFI_CONF"
 	sudo systemctl daemon-reload
 	sudo systemctl daemon-reexec 2>/dev/null || true
 	sudo sysctl --system >/dev/null 2>&1 || true
@@ -51,6 +52,13 @@ sudo tee "$SYSCTL_CONF" >/dev/null <<'EOF'
 vm.swappiness=10
 EOF
 sudo sysctl -p "$SYSCTL_CONF" >/dev/null 2>&1 || true
+if [[ -d /etc/NetworkManager/conf.d ]]; then
+	sudo tee "$WIFI_CONF" >/dev/null <<'EOF'
+[connection]
+wifi.powersave = 2
+EOF
+fi
+sudo /usr/sbin/iw dev wlan0 set power_save off 2>/dev/null || true
 sudo systemctl daemon-reexec
 
 echo "5/5 Installing and starting digitalframe.service..."
