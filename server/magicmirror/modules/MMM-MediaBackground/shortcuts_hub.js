@@ -517,7 +517,8 @@ function registerShortcutsAndControlRoutes(expressApp, controller, {
 				logger.warn(`[ShortcutsHub] Script failed (${scriptPath}): ${result.err.message}`);
 			}
 			const detail = (result.stderr || result.stdout || result.err.message || "Script execution failed").trim();
-			sendText(res, 500, detail);
+			const statusCode = /unreachable|not set in server\/\.env/i.test(detail) ? 502 : 500;
+			sendText(res, statusCode, detail);
 			return;
 		}
 		sendText(res, 200, result.stdout);

@@ -438,6 +438,22 @@ test("End-to-end: NAS bash scripts execute over HTTP against MagicMirror + Pytho
 		}
 		const locked = await httpRequest(freePort, "GET", "/control/status", { "x-api-key": "wrong" });
 		assert.equal(locked.status, 429);
+
+		// 8. Verify Pi-unreachable error handling returns clean 502 + Offline SYNC labels
+		pyProc.kill("SIGTERM");
+		await new Promise((r) => setTimeout(r, 150));
+		const offlineMonRes = await httpRequest(nasPort, "POST", "/shortcuts/run/Display/01-toggle-monitor.sh", {
+			"x-api-key": "e2eKey999"
+		});
+		assert.equal(offlineMonRes.status, 502);
+		assert.match(offlineMonRes.body, /Raspberry Pi unreachable/);
+
+		const offlineSyncRes = await httpRequest(nasPort, "POST", "/shortcuts/run/Display/04-sync-status.sh", {
+			"x-api-key": "e2eKey999"
+		});
+		assert.equal(offlineSyncRes.status, 200);
+		assert.match(offlineSyncRes.body, /⚠️ Monitor: Pi Offline/);
+		assert.match(offlineSyncRes.body, /⚠️ PIR: Pi Offline/);
 	} finally {
 		Object.assign(process.env, prevEnv);
 		controller.stopAll();

@@ -6,6 +6,8 @@
 
 set -euo pipefail
 
+trap 'rc=$?; echo "[$(date "+%Y-%m-%d %H:%M:%S")] ERROR: update-nas.sh failed at line ${LINENO} (exit ${rc})" >&2; exit ${rc}' ERR
+
 # Synology Task Scheduler uses a minimal PATH; include Container Manager & Git paths.
 export PATH="/usr/local/bin:/var/packages/ContainerManager/target/usr/bin:/var/packages/Git/target/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
