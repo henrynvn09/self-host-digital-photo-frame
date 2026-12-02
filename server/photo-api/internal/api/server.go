@@ -21,6 +21,9 @@ import (
 
 type Server struct {
 	libraryDir string
+	mockDir    string
+	demoAssets []store.Asset
+	demoByID   map[string]store.Asset
 	apiKey     string
 	store      *store.Store
 	scanner    *scanner.Scanner
@@ -31,6 +34,7 @@ type Server struct {
 func NewServer(libraryDir, apiKey string, st *store.Store, sc *scanner.Scanner, cache *preview.Cache) *Server {
 	s := &Server{
 		libraryDir: libraryDir,
+		demoByID:   make(map[string]store.Asset),
 		apiKey:     apiKey,
 		store:      st,
 		scanner:    sc,
@@ -39,6 +43,17 @@ func NewServer(libraryDir, apiKey string, st *store.Store, sc *scanner.Scanner, 
 	}
 	s.registerRoutes()
 	return s
+}
+
+// SetDemoAssets registers isolated bundled demo assets so live phone Demo Mode (`?demo=1`)
+// can switch instantaneously without reading `/photos` or touching `/data/index.db`.
+func (s *Server) SetDemoAssets(mockDir string, assets []store.Asset) {
+	s.mockDir = mockDir
+	s.demoAssets = append([]store.Asset(nil), assets...)
+	s.demoByID = make(map[string]store.Asset, len(assets))
+	for _, a := range assets {
+		s.demoByID[a.ID] = a
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -208,6 +223,22 @@ func parseSearchRequest(r *http.Request) (parsedSearch, error) {
 	}, nil
 }
 
+func isDemoRequest(r *http.Request) bool {
+	v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("demo")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+func (s *Server) filterDemoItems(mediaType string) []immichAsset {
+	items := make([]immichAsset, 0, len(s.demoAssets))
+	for _, a := range s.demoAssets {
+		if mediaType != "" && !strings.EqualFold(a.MediaType, mediaType) {
+			continue
+		}
+		items = append(items, toImmichAsset(a))
+	}
+	return items
+}
+
 func (s *Server) handleSearchMetadata(w http.ResponseWriter, r *http.Request) {
 	ps, err := parseSearchRequest(r)
 	if err != nil {
@@ -220,6 +251,18 @@ func (s *Server) handleSearchMetadata(w http.ResponseWriter, r *http.Request) {
 				"total":    0,
 				"count":    0,
 				"items":    []immichAsset{},
+				"nextPage": nil,
+			},
+		})
+		return
+	}
+	if isDemoRequest(r) && len(s.demoAssets) > 0 {
+		items := s.filterDemoItems(ps.mediaType)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"assets": map[string]any{
+				"total":    len(items),
+				"count":    len(items),
+				"items":    items,
 				"nextPage": nil,
 			},
 		})
@@ -269,6 +312,10 @@ func (s *Server) handleSearchRandom(w http.ResponseWriter, r *http.Request) {
 	}
 	if ps.unknownType {
 		writeJSON(w, http.StatusOK, []immichAsset{})
+		return
+	}
+	if isDemoRequest(r) && len(s.demoAssets) > 0 {
+		writeJSON(w, http.StatusOK, s.filterDemoItems(ps.mediaType))
 		return
 	}
 
@@ -346,6 +393,10 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) lookupAsset(w http.ResponseWriter, r *http.Request) *store.Asset {
 	id := r.PathValue("id")
+	if demoAsset, ok := s.demoByID[id]; ok {
+		copyAsset := demoAsset
+		return &copyAsset
+	}
 	asset, err := s.store.GetAsset(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": err.Error()})
@@ -356,6 +407,13 @@ func (s *Server) lookupAsset(w http.ResponseWriter, r *http.Request) *store.Asse
 		return nil
 	}
 	return asset
+}
+
+func (s *Server) resolveAssetSourcePath(asset *store.Asset) string {
+	if _, isDemo := s.demoByID[asset.ID]; isDemo && s.mockDir != "" {
+		return filepath.Join(s.mockDir, filepath.FromSlash(asset.RelPath))
+	}
+	return filepath.Join(s.libraryDir, filepath.FromSlash(asset.RelPath))
 }
 
 func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
@@ -411,7 +469,7 @@ func (s *Server) handleAssetWarm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sourcePath := filepath.Join(s.libraryDir, filepath.FromSlash(asset.RelPath))
+	sourcePath := s.resolveAssetSourcePath(asset)
 	resp := map[string]any{
 		"status": "ok",
 		"id":     asset.ID,
@@ -457,7 +515,7 @@ func (s *Server) handleAssetStream(w http.ResponseWriter, r *http.Request) {
 	windowSec, requestedFPS := parseVideoQueryParams(r)
 	loopShort := parseLoopQueryParam(r)
 
-	sourcePath := filepath.Join(s.libraryDir, filepath.FromSlash(asset.RelPath))
+	sourcePath := s.resolveAssetSourcePath(asset)
 	videoPreview, err := s.cache.GetOrGenerateVideoPreview(r.Context(), asset.ID, asset.Mtime, sourcePath, windowSec, requestedFPS)
 	if writeMediaErrorIfActive(w, r, asset.ID, asset.RelPath, err) {
 		return
@@ -497,7 +555,7 @@ func (s *Server) serveAssetRendition(
 		return
 	}
 
-	sourcePath := filepath.Join(s.libraryDir, filepath.FromSlash(asset.RelPath))
+	sourcePath := s.resolveAssetSourcePath(asset)
 	res, err := generate(r.Context(), asset.ID, sourcePath, asset.Orientation)
 	if writeMediaErrorIfActive(w, r, asset.ID, asset.RelPath, err) {
 		return

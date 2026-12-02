@@ -49,20 +49,54 @@ func TestMockSeedAnd50FPSRickrollStream(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
-	seeded, err := mock.Seed(context.Background(), st, mockDir, now)
+	demoAssets, err := mock.BuildAssets(mockDir, now)
 	if err != nil {
-		t.Fatalf("mock.Seed failed: %v", err)
+		t.Fatalf("mock.BuildAssets failed: %v", err)
 	}
-	if len(seeded) != 3 {
-		t.Fatalf("expected 3 mock assets, got %d", len(seeded))
+	if len(demoAssets) != 3 {
+		t.Fatalf("expected 3 mock assets, got %d", len(demoAssets))
 	}
 
-	srv := api.NewServer(mockDir, "demo-key", st, nil, cache)
+	// Seed a simulated private photo into the real SQLite store to verify ?demo=1 never leaks real photos
+	if err := st.UpsertAsset(context.Background(), store.Asset{
+		ID:          "private-family-photo",
+		RelPath:     "Family/Private.jpg",
+		MediaType:   "IMAGE",
+		Mtime:       now.Unix(),
+		Size:        1234,
+		TakenAt:     now,
+		TakenYear:   2026,
+		TakenMonth:  12,
+		TakenDay:    2,
+		Orientation: 1,
+		IndexedAt:   now,
+	}); err != nil {
+		t.Fatalf("seed private photo: %v", err)
+	}
+
+	srv := api.NewServer(tmpData, "demo-key", st, nil, cache)
+	srv.SetDemoAssets(mockDir, demoAssets)
+	seeded := demoAssets
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Verify random search returns all 3 demo items (1 VIDEO + 2 IMAGE)
-	req, _ := http.NewRequest("POST", ts.URL+"/api/search/random", bytes.NewBufferString(`{"size":100}`))
+	// 1a. Normal /api/search/random returns ONLY the real library photo (not demo assets)
+	normalReq, _ := http.NewRequest("POST", ts.URL+"/api/search/random", bytes.NewBufferString(`{"size":100}`))
+	normalReq.Header.Set("x-api-key", "demo-key")
+	normalReq.Header.Set("Content-Type", "application/json")
+	normalResp, err := ts.Client().Do(normalReq)
+	if err != nil {
+		t.Fatalf("POST normal /api/search/random: %v", err)
+	}
+	var normalItems []map[string]any
+	_ = json.NewDecoder(normalResp.Body).Decode(&normalItems)
+	_ = normalResp.Body.Close()
+	if len(normalItems) != 1 || normalItems[0]["id"] != "private-family-photo" {
+		t.Fatalf("expected only real photo on normal search, got %+v", normalItems)
+	}
+
+	// 1b. Demo /api/search/random?demo=1 returns ONLY the 3 demo items (zero real photos!)
+	req, _ := http.NewRequest("POST", ts.URL+"/api/search/random?demo=1", bytes.NewBufferString(`{"size":100}`))
 	req.Header.Set("x-api-key", "demo-key")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req)

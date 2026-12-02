@@ -125,7 +125,7 @@ Open **Package Center** in DSM and make sure **Container Manager** (DSM 7.2+) is
 
 ## Step 3. Optional: Phone Remote Control (`HTTP Shortcuts`)
 
-Control your frame from your phone (`⏮️ Previous Photo`, `⏸️ Slideshow: Playing/Paused`, `⏭️ Next Photo`, `🏷️ Filename: Hidden/Shown`, `🟢 Monitor: ON/OFF`, `🟢 PIR: ON/OFF`, `🔄 Reset to Auto Schedule`, `📡 Sync Status`, `⬆️ Update & Restart Pi`) — and add your own buttons simply by dropping `.sh` bash scripts into folders under `server/scripts/`. All NAS and Pi control endpoints enforce `API_KEY` authentication plus per-IP brute-force lockout (5 failed attempts → 15-minute `429` lockout, max 30 req/min).
+Control your frame from your phone (`⏮️ Previous Photo`, `⏸️ Slideshow: Playing/Paused`, `⏭️ Next Photo`, `🏷️ Filename: Hidden/Shown`, `🎬 Demo: Off/On`, `🟢 Monitor: ON/OFF`, `🟢 PIR: ON/OFF`, `🔄 Reset to Auto Schedule`, `📡 Sync Status`, `⬆️ Update & Restart Pi`) — and add your own buttons simply by dropping `.sh` bash scripts into folders under `server/scripts/`. All NAS and Pi control endpoints enforce `API_KEY` authentication plus per-IP brute-force lockout (5 failed attempts → 15-minute `429` lockout, max 30 req/min).
 
 1. **Set `PI_HOST` in `server/.env`** to your Raspberry Pi's IP (and set the same `API_KEY` in `client/config.conf` on the Pi). Optional: set `PAUSE_AUTO_RESUME_MINUTES=60` in `server/.env` (`0` = stay paused forever until resumed).
 2. **Import into [HTTP Shortcuts](https://github.com/Waboodoo/HTTP-Shortcuts) on Android**:

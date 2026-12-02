@@ -229,6 +229,7 @@ function normalizeConfig(rawConfig = {}, currentYear = new Date().getUTCFullYear
 		? Boolean(rawConfig.showMediaInfo)
 		: (rawConfig.showImageInfo != null ? Boolean(rawConfig.showImageInfo) : true);
 	const showFileName = rawConfig.showFileName != null ? Boolean(rawConfig.showFileName) : false;
+	const demoMode = rawConfig.demoMode != null ? Boolean(rawConfig.demoMode) : false;
 
 	const infoFields = normalizeInfoFields(rawConfig.infoFields ?? rawConfig.imageInfo, DEFAULT_INFO_FIELDS);
 	const dateFormat = String(rawConfig.dateFormat ?? DEFAULT_DATE_FORMAT).trim() || DEFAULT_DATE_FORMAT;
@@ -282,6 +283,7 @@ function normalizeConfig(rawConfig = {}, currentYear = new Date().getUTCFullYear
 		showBlurredBackdrop,
 		showMediaInfo,
 		showFileName,
+		demoMode,
 		infoFields,
 		dateFormat,
 		infoPosition,
@@ -761,6 +763,40 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 		const prevAsset = session.assets && session.assets[session.index];
 		const prevAssetId = prevAsset && prevAsset.id ? prevAsset.id : "";
 		const sources = session.config.sources;
+
+		if (session.demoMode) {
+			for (let idx = 0; idx < sources.length; idx++) {
+				const source = sources[idx];
+				if (!source || !source.url) {
+					continue;
+				}
+				try {
+					const data = await requestJson(source.url, "/api/search/random?demo=1", {
+						apiKey: source.apiKey,
+						body: { size: 10 },
+						timeout: source.timeout
+					});
+					const valid = Array.isArray(data)
+						? data.filter((item) => item && typeof item.id === "string" && item.id.length > 0)
+						: [];
+					if (valid.length > 0) {
+						session.activeSourceIndex = idx;
+						session.assets = valid;
+						session.index = 0;
+						session.loadedAtMs = nowFn().getTime();
+						return true;
+					}
+				} catch (err) {
+					if (logger && typeof logger.error === "function") {
+						logger.error(`[MMM-MediaBackground] Demo source ${idx} fetch error: ${err.message}`);
+					}
+				}
+			}
+			session.assets = [];
+			session.index = 0;
+			return false;
+		}
+
 		for (let idx = 0; idx < sources.length; idx++) {
 			try {
 				const items = await fetchSourceAssets(sources[idx], {
@@ -914,6 +950,7 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 				pauseAutoResumeMinutes: normalizePauseAutoResumeMinutes(undefined),
 				pausedUntilMs: 0,
 				showFileName: false,
+				demoMode: false,
 				fileLabel: "",
 				index: 0,
 				total: 0,
@@ -933,6 +970,7 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 			pauseAutoResumeMinutes: session.config.pauseAutoResumeMinutes,
 			pausedUntilMs: session.pausedUntilMs || 0,
 			showFileName: Boolean(session.showFileName),
+			demoMode: Boolean(session.demoMode),
 			fileLabel: formatMediaFileLabel(asset && asset.originalPath),
 			index: session.assets.length > 0 ? session.index + 1 : 0,
 			total: session.assets.length,
@@ -1040,6 +1078,7 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 					suspended: false,
 					paused: false,
 					showFileName: config.showFileName,
+					demoMode: config.demoMode,
 					pausedUntilMs: 0,
 					loading: false,
 					generation: 1,
@@ -1111,6 +1150,31 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 				return buildStatusSnapshot(null);
 			}
 			return this.setShowFileName(!session.showFileName, identifier);
+		},
+
+		async setDemoMode(nextDemo, identifier) {
+			const session = getPrimarySession(identifier);
+			if (!session) {
+				return buildStatusSnapshot(null);
+			}
+			const target = Boolean(nextDemo);
+			session.demoMode = target;
+			session.generation += 1;
+			clearTimers(session, { keepPauseTimer: true });
+			session.assets = [];
+			session.index = 0;
+			if (!session.suspended) {
+				await loadAndShow(session);
+			}
+			return buildStatusSnapshot(session);
+		},
+
+		async toggleDemoMode(identifier) {
+			const session = getPrimarySession(identifier);
+			if (!session) {
+				return buildStatusSnapshot(null);
+			}
+			return this.setDemoMode(!session.demoMode, identifier);
 		},
 
 		async next(identifier) {

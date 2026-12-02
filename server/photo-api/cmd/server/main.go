@@ -173,6 +173,23 @@ func main() {
 	}
 
 	apiServer := api.NewServer(activeLibraryDir, cfg.APIKey, st, sc, cache)
+	if demoAssets, demoErr := mock.BuildAssets(cfg.MockDir, time.Now().UTC()); demoErr == nil {
+		apiServer.SetDemoAssets(cfg.MockDir, demoAssets)
+		if !cfg.MockMode {
+			go func() {
+				for _, a := range demoAssets {
+					srcPath := filepath.Join(cfg.MockDir, filepath.FromSlash(a.RelPath))
+					if a.MediaType == "VIDEO" {
+						_, _ = cache.GetOrGenerateVideoPreview(rootCtx, a.ID, a.Mtime, srcPath, 30.0, cfg.VideoFPS)
+					} else {
+						_, _ = cache.GetOrGenerate(rootCtx, a.ID, srcPath, a.Orientation)
+					}
+					_, _ = cache.GetOrGenerateBackdrop(rootCtx, a.ID, srcPath, a.Orientation)
+				}
+				slog.Info("live demo assets registered & pre-warmed in RAM", "count", len(demoAssets), "fps", cfg.VideoFPS)
+			}()
+		}
+	}
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           apiServer.Handler(),

@@ -458,6 +458,29 @@ function registerShortcutsAndControlRoutes(expressApp, controller, {
 		sendJson(res, 200, controller.toggleFileName());
 	});
 
+	expressApp.post("/mediabackground/control/toggle-demo", async (req, res) => {
+		if (!limiter.guard(req, res, getApiKey())) return;
+		try {
+			const status = await controller.toggleDemoMode();
+			sendJson(res, 200, status);
+		} catch (err) {
+			sendJson(res, 500, { error: err.message || "Failed to toggle demo mode" });
+		}
+	});
+
+	expressApp.post("/mediabackground/control/demo", async (req, res) => {
+		if (!limiter.guard(req, res, getApiKey())) return;
+		try {
+			const q = (req && req.query) || {};
+			const raw = String(q.enabled ?? "true").trim().toLowerCase();
+			const enabled = raw !== "false" && raw !== "0" && raw !== "off";
+			const status = await controller.setDemoMode(enabled);
+			sendJson(res, 200, status);
+		} catch (err) {
+			sendJson(res, 500, { error: err.message || "Failed to set demo mode" });
+		}
+	});
+
 	expressApp.post("/mediabackground/control/pause", (req, res) => {
 		if (!limiter.guard(req, res, getApiKey())) return;
 		sendJson(res, 200, controller.setPaused(true));

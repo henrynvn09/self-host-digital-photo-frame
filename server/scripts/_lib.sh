@@ -94,6 +94,10 @@ emit_sync_labels() {
 			file_lbl="$(printf '%s' "$mm_json" | json_eval 'console.log(d.showFileName ? "🏷️ Filename: Shown" : "🏷️ Filename: Hidden")')"
 			echo "SYNC:${SC_ID_SLIDESHOW_TOGGLE_FILENAME}=${file_lbl}"
 		fi
+		if [[ -n "${SC_ID_SLIDESHOW_TOGGLE_DEMO:-}" ]]; then
+			demo_lbl="$(printf '%s' "$mm_json" | json_eval 'console.log(d.demoMode ? "🎬 Demo: On" : "🎬 Demo: Off")')"
+			echo "SYNC:${SC_ID_SLIDESHOW_TOGGLE_DEMO}=${demo_lbl}"
+		fi
 	fi
 
 	if [[ -n "${PI_HOST:-}" ]]; then

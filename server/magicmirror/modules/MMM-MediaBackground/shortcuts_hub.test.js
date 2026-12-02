@@ -561,3 +561,81 @@ test("filename overlay: hidden by default, toggled live with in-place DOM update
 		upstream.close();
 	}
 });
+
+test("phone 05-toggle-demo.sh switches live between real library and ?demo=1 Rickroll + stock photos", async () => {
+	const upstream = http.createServer((req, res) => {
+		res.setHeader("Content-Type", "application/json");
+		if (req.url === "/api/search/random?demo=1") {
+			res.end(JSON.stringify([
+				{ id: "demo-rick", type: "VIDEO", durationSeconds: 11.94, originalPath: "Demo/Never_Gonna_Give_You_Up.mp4", exifInfo: { city: "London", country: "United Kingdom" } },
+				{ id: "demo-fjord", type: "IMAGE", originalPath: "Travel/Preikestolen_Fjord.jpg" },
+				{ id: "demo-camp", type: "IMAGE", originalPath: "Hiking/Himalayan_Basecamp.jpg" }
+			]));
+			return;
+		}
+		if (req.url === "/api/search/random") {
+			res.end(JSON.stringify([
+				{ id: "real-family-1", type: "IMAGE", originalPath: "Family/Private_Photo.jpg" }
+			]));
+			return;
+		}
+		res.end("{}");
+	});
+	await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+	const upPort = upstream.address().port;
+
+	const displayed = [];
+	const controller = createSlideshowController({
+		sendNotification: (name, payload) => {
+			if (name === "MEDIABACKGROUND_DISPLAY") displayed.push(payload);
+		}
+	});
+
+	const app = createMiniExpressApp();
+	const nasServer = http.createServer((req, res) => app.handle(req, res));
+	await new Promise((r) => nasServer.listen(0, "127.0.0.1", r));
+	const nasPort = nasServer.address().port;
+
+	registerShortcutsAndControlRoutes(app, controller, {
+		scriptsDir: path.resolve(__dirname, "../../../scripts"),
+		localPort: nasPort
+	});
+
+	try {
+		await controller.configure("mod_demo", {
+			slideshowSpeed: 60000,
+			prefetchNext: false,
+			sources: [{ url: `http://127.0.0.1:${upPort}`, apiKey: "demoKey123", mode: "random" }]
+		});
+		assert.equal(displayed.at(-1).assetId, "real-family-1");
+		assert.equal(controller.getStatus().demoMode, false);
+
+		// 1. Tap 🎬 Demo button -> turns ON, immediately displays Rickroll (1 of 3), renames shortcut to "🎬 Demo: On"
+		const onRes = await httpRequest(nasPort, "POST", "/shortcuts/run/Slideshow/05-toggle-demo.sh", {
+			"x-api-key": "demoKey123"
+		});
+		assert.equal(onRes.status, 200);
+		assert.match(onRes.body, /LABEL: 🎬 Demo: On/);
+		assert.match(onRes.body, /🎬 Demo Mode ON/);
+		assert.match(onRes.body, /=🎬 Demo: On/);
+		assert.equal(controller.getStatus().demoMode, true);
+		assert.equal(controller.getStatus().total, 3);
+		assert.equal(displayed.at(-1).assetId, "demo-rick");
+		assert.equal(displayed.at(-1).type, "VIDEO");
+
+		// 2. Tap 🎬 Demo button again -> turns OFF, restores real photo library, renames shortcut to "🎬 Demo: Off"
+		const offRes = await httpRequest(nasPort, "POST", "/shortcuts/run/Slideshow/05-toggle-demo.sh", {
+			"x-api-key": "demoKey123"
+		});
+		assert.equal(offRes.status, 200);
+		assert.match(offRes.body, /LABEL: 🎬 Demo: Off/);
+		assert.match(offRes.body, /🖼️ Live Photo Library restored/);
+		assert.match(offRes.body, /=🎬 Demo: Off/);
+		assert.equal(controller.getStatus().demoMode, false);
+		assert.equal(displayed.at(-1).assetId, "real-family-1");
+	} finally {
+		controller.stopAll();
+		nasServer.close();
+		upstream.close();
+	}
+});

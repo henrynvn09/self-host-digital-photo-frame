@@ -75,9 +75,9 @@ var demoSpecs = []spec{
 	},
 }
 
-// Seed populates an isolated SQLite store with the 3 demo assets (Rickroll 50fps video + 2 stock photos)
-// dated in distinct past years around `now` so both `anniversary` and `random` modes return all 3 items cleanly.
-func Seed(ctx context.Context, st *store.Store, mockDir string, now time.Time) ([]store.Asset, error) {
+// BuildAssets returns the 3 demo assets (Rickroll 50fps video + 2 stock photos) in memory
+// dated in distinct past years around `now` without touching any SQLite store.
+func BuildAssets(mockDir string, now time.Time) ([]store.Asset, error) {
 	anchor := now.UTC()
 	out := make([]store.Asset, 0, len(demoSpecs))
 
@@ -100,8 +100,8 @@ func Seed(ctx context.Context, st *store.Store, mockDir string, now time.Time) (
 			time.UTC,
 		)
 
-		asset := store.Asset{
-			ID:          scanner.DeterministicUUID(item.relPath),
+		out = append(out, store.Asset{
+			ID:          scanner.DeterministicUUID("demo:" + item.relPath),
 			RelPath:     item.relPath,
 			MediaType:   item.mediaType,
 			DurationSec: item.durationSec,
@@ -119,12 +119,23 @@ func Seed(ctx context.Context, st *store.Store, mockDir string, now time.Time) (
 			Width:       item.width,
 			Height:      item.height,
 			IndexedAt:   anchor,
-		}
-		if err := st.UpsertAsset(ctx, asset); err != nil {
-			return nil, fmt.Errorf("upsert mock asset %s: %w", item.relPath, err)
-		}
-		out = append(out, asset)
+		})
 	}
 
 	return out, nil
+}
+
+// Seed populates an isolated SQLite store with the 3 demo assets (Rickroll 50fps video + 2 stock photos)
+// dated in distinct past years around `now` so both `anniversary` and `random` modes return all 3 items cleanly.
+func Seed(ctx context.Context, st *store.Store, mockDir string, now time.Time) ([]store.Asset, error) {
+	assets, err := BuildAssets(mockDir, now)
+	if err != nil {
+		return nil, err
+	}
+	for _, asset := range assets {
+		if err := st.UpsertAsset(ctx, asset); err != nil {
+			return nil, fmt.Errorf("upsert mock asset %s: %w", asset.RelPath, err)
+		}
+	}
+	return assets, nil
 }
