@@ -31,6 +31,8 @@ type Config struct {
 	MaxConcurrentVideoTranscode int
 	MinVideoSeconds             float64
 	LivePhotoMaxSeconds         float64
+	MockMode                    bool
+	MockDir                     string
 }
 
 func Load() Config {
@@ -53,10 +55,12 @@ func Load() Config {
 		MaxConcurrentDecodes:        getEnvInt("MAX_CONCURRENT_DECODES", 2),
 		VideoMaxWidth:               getEnvInt("VIDEO_MAX_WIDTH", 1920),
 		VideoMaxHeight:              getEnvInt("VIDEO_MAX_HEIGHT", 1080),
-		VideoFPS:                    getEnvInt("VIDEO_FPS", 30),
+		VideoFPS:                    getEnvInt("VIDEO_FPS", 50),
 		MaxConcurrentVideoTranscode: getEnvInt("MAX_CONCURRENT_VIDEO_TRANSCODES", 1),
 		MinVideoSeconds:             getEnvFloat("MIN_VIDEO_SECONDS", 3.0),
 		LivePhotoMaxSeconds:         getEnvFloat("LIVE_PHOTO_MAX_SECONDS", 3.5),
+		MockMode:                    strings.EqualFold(strings.TrimSpace(os.Getenv("MOCK_MODE")), "true"),
+		MockDir:                     getEnv("MOCK_DIR", "/app/mock-photos"),
 	}
 }
 

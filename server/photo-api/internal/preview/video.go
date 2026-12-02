@@ -25,7 +25,7 @@ const (
 	maxLoopFrameBuffer    = 32 * 1024 * 1024
 )
 
-// VideoPreview represents a silent, duration-bounded, 30 fps-capped H.264 Preview rendition.
+// VideoPreview represents a silent, duration-bounded, 50 fps-default (60 fps max) H.264 Preview rendition.
 type VideoPreview struct {
 	Data      []byte
 	Path      string
@@ -111,8 +111,8 @@ func (c *Cache) NormalizeVideoParams(windowSec float64, requestedFPS int) (float
 	if requestedFPS > 0 && requestedFPS < targetFPS {
 		targetFPS = requestedFPS
 	}
-	if targetFPS > 30 {
-		targetFPS = 30
+	if targetFPS > 60 {
+		targetFPS = 60
 	}
 	if targetFPS < 1 {
 		targetFPS = 1
@@ -121,7 +121,7 @@ func (c *Cache) NormalizeVideoParams(windowSec float64, requestedFPS int) (float
 }
 
 // GetOrGenerateVideoPreview returns a silent, auto-rotated, unpadded 1080p-max H.264 Preview
-// capped at min(30, targetFPS, source_fps) and bounded to windowSec, keyed by (id, mtime, window, fps).
+// capped at min(60, targetFPS, source_fps) and bounded to windowSec, keyed by (id, mtime, window, fps).
 func (c *Cache) GetOrGenerateVideoPreview(
 	ctx context.Context,
 	assetID string,

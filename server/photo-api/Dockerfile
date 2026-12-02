@@ -38,6 +38,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=builder /out/photo-api /usr/local/bin/photo-api
 COPY --from=geonames /geonames /app/geonames
+COPY mock-media /app/mock-photos
 
 ENV GOMEMLIMIT=1200MiB
 

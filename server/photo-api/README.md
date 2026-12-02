@@ -1,6 +1,6 @@
 # photo-api
 
-Lightweight, high-performance pure-Go media indexing and serving service built for Synology NAS Container Manager. Powers `MMM-MediaBackground` (and exposes the Immich-compatible REST subset) so you can drop Immich completely while keeping native **2K (2560×1440)** photo `Preview`s, silent **30 fps 1080p-max** video `Preview`s streamed over MJPEG within a bounded `Playback Window`, compact server-blurred `Backdrop`s, EXIF capture dates, worldwide offline reverse geocoding (`city`, `state`, `country`), folder-derived `Album` names, and HEIC/MP4/MOV/M4V/WebM support.
+Lightweight, high-performance pure-Go media indexing and serving service built for Synology NAS Container Manager. Powers `MMM-MediaBackground` (and exposes the Immich-compatible REST subset) so you can drop Immich completely while keeping native **2K (2560×1440)** photo `Preview`s, silent **50 fps 1080p-max** video `Preview`s streamed over MJPEG within a bounded `Playback Window`, compact server-blurred `Backdrop`s, EXIF capture dates, worldwide offline reverse geocoding (`city`, `state`, `country`), folder-derived `Album` names, and HEIC/MP4/MOV/M4V/WebM support.
 
 ## Features
 - **Read-Only Library (`:ro`)**: Never modifies or deletes original `Asset`s.
@@ -28,7 +28,8 @@ Lightweight, high-performance pure-Go media indexing and serving service built f
 | `MAX_CONCURRENT_DECODES` | `2` | Max parallel image decodes to bound peak memory |
 | `VIDEO_MAX_WIDTH` | `1920` | Max unpadded landscape video `Preview` width |
 | `VIDEO_MAX_HEIGHT` | `1080` | Max unpadded landscape video `Preview` height (`1080×1920` portrait) |
-| `VIDEO_FPS` | `30` | Maximum video frame rate cap (`min(30, VIDEO_FPS, source_fps)`) |
+| `VIDEO_FPS` | `50` | Maximum video frame rate cap (`min(60, VIDEO_FPS, source_fps)`) |
+| `MOCK_MODE` | `false` | When `true`, serves only bundled demo media (50 fps Rickroll + 2 stock photos) without reading `/photos` or `/data/index.db` |
 | `MAX_CONCURRENT_VIDEO_TRANSCODES` | `1` | Max concurrent `ffmpeg` video transcodes (`-threads 2`) |
 | `MIN_VIDEO_SECONDS` | `3.0` | Minimum video duration in seconds; shorter micro-clips are skipped and pruned |
 | `LIVE_PHOTO_MAX_SECONDS` | `3.5` | Max duration in seconds for excluding paired Live Photo companion clips sharing directory and filename stem with a sibling photo `Asset` |

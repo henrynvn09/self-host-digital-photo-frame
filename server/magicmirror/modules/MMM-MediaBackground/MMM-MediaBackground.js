@@ -85,8 +85,8 @@ function formatVideoBadge(durationSeconds, windowSeconds) {
 
 function buildVideoStreamUrl(payload, config, nonce) {
 	const windowSec = resolvePayloadWindowSeconds(payload, config);
-	const rawFps = Number(payload.videoFps ?? (config && config.videoFps) ?? 30);
-	const fps = Number.isFinite(rawFps) && rawFps > 0 ? Math.min(30, Math.max(1, Math.trunc(rawFps))) : 30;
+	const rawFps = Number(payload.videoFps ?? (config && config.videoFps) ?? 50);
+	const fps = Number.isFinite(rawFps) && rawFps > 0 ? Math.min(60, Math.max(1, Math.trunc(rawFps))) : 50;
 	const shortMode = String(payload.shortVideoMode ?? (config && config.shortVideoMode) ?? "advance").trim().toLowerCase();
 	const loopParam = shortMode === "loop" ? "true" : "false";
 	let url = `/mediabackground/stream/${encodeURIComponent(payload.assetId)}?window=${encodeURIComponent(String(windowSec))}&fps=${encodeURIComponent(String(fps))}&loop=${loopParam}&t=${encodeURIComponent(String(nonce))}`;
@@ -159,7 +159,7 @@ const mediaBackgroundDefinition = {
 		videoSlideshowSpeed: null,
 		maxVideoDurationSeconds: null,
 		shortVideoMode: "advance",
-		videoFps: 30,
+		videoFps: 50,
 		videoMuted: true,
 		prefetchNext: true,
 		coldCacheHoldMs: 8000,

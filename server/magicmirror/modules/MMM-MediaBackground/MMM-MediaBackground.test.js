@@ -736,7 +736,7 @@ test("createSlideshowController resolves Playback Window precedence, paces VIDEO
 	};
 
 	try {
-		// 1. Default Playback Window is 30s (30000ms), shortVideoMode="advance", videoFps=30, videoMuted=true
+		// 1. Default Playback Window is 30s (30000ms), shortVideoMode="advance", videoFps=50, videoMuted=true
 		await controller.configure("mod_vid", Object.assign({}, MediaBackgroundModule.defaults, {
 			slideshowSpeed: 15000,
 			sources: [{
@@ -754,7 +754,7 @@ test("createSlideshowController resolves Playback Window precedence, paces VIDEO
 		assert.equal(emitted[0].payload.durationSeconds, 45.2);
 		assert.equal(emitted[0].payload.playbackWindowSeconds, 30);
 		assert.equal(emitted[0].payload.shortVideoMode, "advance");
-		assert.equal(emitted[0].payload.videoFps, 30);
+		assert.equal(emitted[0].payload.videoFps, 50);
 		assert.equal(emitted[0].payload.videoMuted, true);
 
 		t.mock.timers.tick(29999);

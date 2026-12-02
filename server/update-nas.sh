@@ -53,6 +53,16 @@ else
 	exit 1
 fi
 
+# Upgrade legacy 30 fps defaults in preserved .env / config.js to 50 fps automatically.
+if [[ -f "${STACK_DIR}/.env" ]] && grep -qE '^VIDEO_FPS=30[[:space:]]*$' "${STACK_DIR}/.env"; then
+	sed -i.bak 's/^VIDEO_FPS=30[[:space:]]*$/VIDEO_FPS=50/' "${STACK_DIR}/.env" && rm -f "${STACK_DIR}/.env.bak"
+	echo "-> Upgraded VIDEO_FPS=30 -> VIDEO_FPS=50 in .env"
+fi
+if [[ -f "${STACK_DIR}/magicmirror/config/config.js" ]] && grep -qE 'videoFps:[[:space:]]*30([[:space:]]*,|$)' "${STACK_DIR}/magicmirror/config/config.js"; then
+	sed -i.bak -E 's/(videoFps:[[:space:]]*)30([[:space:]]*,|$)/\150\2/' "${STACK_DIR}/magicmirror/config/config.js" && rm -f "${STACK_DIR}/magicmirror/config/config.js.bak"
+	echo "-> Upgraded videoFps: 30 -> 50 in magicmirror/config/config.js"
+fi
+
 # Keep user-editable folders (config & scripts) accessible in DSM File Station without touching build contexts.
 if [[ -f "${STACK_DIR}/.env" ]]; then
 	PUID_VAL="$(grep -E '^PUID=' "${STACK_DIR}/.env" | tail -n1 | cut -d= -f2 | tr -d '[:space:]"'\''' || true)"

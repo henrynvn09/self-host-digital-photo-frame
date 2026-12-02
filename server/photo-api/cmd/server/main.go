@@ -14,6 +14,7 @@ import (
 
 	"photo-api/internal/api"
 	"photo-api/internal/config"
+	"photo-api/internal/mock"
 	"photo-api/internal/preview"
 	"photo-api/internal/scanner"
 	"photo-api/internal/store"
@@ -55,26 +56,56 @@ func main() {
 		"max_concurrent_video_transcodes", cfg.MaxConcurrentVideoTranscode,
 		"min_video_seconds", cfg.MinVideoSeconds,
 		"live_photo_max_seconds", cfg.LivePhotoMaxSeconds,
+		"mock_mode", cfg.MockMode,
 		"scan_interval", cfg.ScanInterval.String(),
 		"auth_enabled", cfg.APIKey != "",
 		"uid", os.Getuid(),
 		"gid", os.Getgid(),
 	)
 
-	if err := checkDirectories(cfg.LibraryDir, cfg.DataDir); err != nil {
-		slog.Error("startup check failed", "error", err)
-		os.Exit(1)
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+
+	activeLibraryDir := cfg.LibraryDir
+	activeDataDir := cfg.DataDir
+	activeCacheMode := cfg.CacheMode
+
+	if cfg.MockMode {
+		entries, err := os.ReadDir(cfg.MockDir)
+		if err != nil {
+			slog.Error("mock mode startup check failed: cannot read MOCK_DIR", "mock_dir", cfg.MockDir, "error", err)
+			os.Exit(1)
+		}
+		mockDataDir, err := os.MkdirTemp("", "photo-api-mock-*")
+		if err != nil {
+			slog.Error("create temporary mock data dir failed", "error", err)
+			os.Exit(1)
+		}
+		defer os.RemoveAll(mockDataDir)
+
+		activeLibraryDir = cfg.MockDir
+		activeDataDir = mockDataDir
+		activeCacheMode = "memory"
+		slog.Info("MOCK_MODE enabled: serving bundled demo media only (real library & SQLite untouched)",
+			"mock_dir", cfg.MockDir,
+			"entries", len(entries),
+		)
+	} else {
+		if err := checkDirectories(cfg.LibraryDir, cfg.DataDir); err != nil {
+			slog.Error("startup check failed", "error", err)
+			os.Exit(1)
+		}
 	}
 
-	st, err := store.Open(cfg.DataDir)
+	st, err := store.Open(activeDataDir)
 	if err != nil {
 		slog.Error("open store failed", "error", err)
 		os.Exit(1)
 	}
 	defer st.Close()
 
-	cache, err := preview.NewCache(cfg.DataDir, preview.Options{
-		Mode:                        cfg.CacheMode,
+	cache, err := preview.NewCache(activeDataDir, preview.Options{
+		Mode:                        activeCacheMode,
 		MaxWidth:                    cfg.MaxWidth,
 		MaxHeight:                   cfg.MaxHeight,
 		JPEGQuality:                 cfg.JPEGQuality,
@@ -93,34 +124,55 @@ func main() {
 		os.Exit(1)
 	}
 
-	sc := scanner.New(cfg.LibraryDir, cfg.GeoNamesDir, cfg.ExcludePatterns, st, cache, scanner.Options{
-		MinVideoSeconds:     cfg.MinVideoSeconds,
-		LivePhotoMaxSeconds: cfg.LivePhotoMaxSeconds,
-	})
-
-	rootCtx, rootCancel := context.WithCancel(context.Background())
-	defer rootCancel()
-
-	// Run initial scan in background so /api/server/ping is healthy immediately
-	go func() {
-		if _, err := sc.Scan(rootCtx); err != nil {
-			slog.Error("initial scan failed", "error", err)
+	var sc *scanner.Scanner
+	if cfg.MockMode {
+		seeded, err := mock.Seed(rootCtx, st, cfg.MockDir, time.Now().UTC())
+		if err != nil {
+			slog.Error("seed mock demo assets failed", "error", err)
+			os.Exit(1)
 		}
-		ticker := time.NewTicker(cfg.ScanInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-rootCtx.Done():
-				return
-			case <-ticker.C:
-				if _, err := sc.Scan(rootCtx); err != nil {
-					slog.Error("periodic scan failed", "error", err)
+		slog.Info("seeded mock demo assets", "count", len(seeded))
+
+		// Pre-warm all 3 demo assets (including 50 fps Rickroll H.264 clip + blurred backdrops) in RAM immediately.
+		go func() {
+			for _, a := range seeded {
+				srcPath := filepath.Join(cfg.MockDir, filepath.FromSlash(a.RelPath))
+				if a.MediaType == "VIDEO" {
+					_, _ = cache.GetOrGenerateVideoPreview(rootCtx, a.ID, a.Mtime, srcPath, 30.0, cfg.VideoFPS)
+				} else {
+					_, _ = cache.GetOrGenerate(rootCtx, a.ID, srcPath, a.Orientation)
+				}
+				_, _ = cache.GetOrGenerateBackdrop(rootCtx, a.ID, srcPath, a.Orientation)
+			}
+			slog.Info("mock demo assets pre-warmed in RAM", "fps", cfg.VideoFPS)
+		}()
+	} else {
+		sc = scanner.New(cfg.LibraryDir, cfg.GeoNamesDir, cfg.ExcludePatterns, st, cache, scanner.Options{
+			MinVideoSeconds:     cfg.MinVideoSeconds,
+			LivePhotoMaxSeconds: cfg.LivePhotoMaxSeconds,
+		})
+
+		// Run initial scan in background so /api/server/ping is healthy immediately
+		go func() {
+			if _, err := sc.Scan(rootCtx); err != nil {
+				slog.Error("initial scan failed", "error", err)
+			}
+			ticker := time.NewTicker(cfg.ScanInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-rootCtx.Done():
+					return
+				case <-ticker.C:
+					if _, err := sc.Scan(rootCtx); err != nil {
+						slog.Error("periodic scan failed", "error", err)
+					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 
-	apiServer := api.NewServer(cfg.LibraryDir, cfg.APIKey, st, sc, cache)
+	apiServer := api.NewServer(activeLibraryDir, cfg.APIKey, st, sc, cache)
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           apiServer.Handler(),

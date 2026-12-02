@@ -514,6 +514,10 @@ func (s *Server) serveAssetRendition(
 }
 
 func (s *Server) handleAdminScan(w http.ResponseWriter, r *http.Request) {
+	if s.scanner == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"mockMode": true})
+		return
+	}
 	stats, err := s.scanner.Scan(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": err.Error()})

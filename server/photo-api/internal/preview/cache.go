@@ -225,10 +225,10 @@ func NewCache(dataDir string, opts Options) (*Cache, error) {
 		opts.VideoMaxHeight = 1080
 	}
 	if opts.VideoFPS <= 0 {
-		opts.VideoFPS = 30
+		opts.VideoFPS = 50
 	}
-	if opts.VideoFPS > 30 {
-		opts.VideoFPS = 30
+	if opts.VideoFPS > 60 {
+		opts.VideoFPS = 60
 	}
 	maxVideoTranscode := opts.MaxConcurrentVideoTranscode
 	if maxVideoTranscode <= 0 {

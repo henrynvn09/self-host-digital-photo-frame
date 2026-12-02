@@ -8,8 +8,8 @@ const DEFAULT_VIDEO_SLIDESHOW_SPEED_MS = 30000;
 const DEFAULT_COLD_CACHE_HOLD_MS = 8000;
 const MAX_COLD_CACHE_HOLD_MS = 120000;
 const DEFAULT_WARM_TIMEOUT_MS = 65000;
-const DEFAULT_VIDEO_FPS = 30;
-const MAX_VIDEO_FPS = 30;
+const DEFAULT_VIDEO_FPS = 50;
+const MAX_VIDEO_FPS = 60;
 const MIN_VIDEO_WINDOW_MS = 500;
 const MAX_VIDEO_WINDOW_MS = 300000;
 const DEFAULT_SHORT_VIDEO_MODE = "advance";
@@ -92,7 +92,10 @@ function resolveVideoWindowMs(rawObj, fallbackMs) {
 }
 
 function normalizeVideoFps(value) {
-	const parsed = parsePositiveNumber(value);
+	const candidate = value !== undefined && value !== null && value !== ""
+		? value
+		: process.env.VIDEO_FPS;
+	const parsed = parsePositiveNumber(candidate);
 	if (parsed === null) {
 		return DEFAULT_VIDEO_FPS;
 	}
@@ -755,6 +758,8 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 	}
 
 	async function refreshPool(session) {
+		const prevAsset = session.assets && session.assets[session.index];
+		const prevAssetId = prevAsset && prevAsset.id ? prevAsset.id : "";
 		const sources = session.config.sources;
 		for (let idx = 0; idx < sources.length; idx++) {
 			try {
@@ -764,6 +769,9 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 					logger
 				});
 				if (items.length > 0) {
+					if (items.length > 1 && prevAssetId && items[0].id === prevAssetId && sources[idx].sortBy === "random") {
+						[items[0], items[1]] = [items[1], items[0]];
+					}
 					session.activeSourceIndex = idx;
 					session.assets = items;
 					session.index = 0;
