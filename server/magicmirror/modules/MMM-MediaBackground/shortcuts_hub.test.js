@@ -639,3 +639,82 @@ test("phone 05-toggle-demo.sh switches live between real library and ?demo=1 Ric
 		upstream.close();
 	}
 });
+
+test("phone 04-sync-status.sh and 06-library-health.sh surface permission-denied counts and stay quiet when healthy", async () => {
+	let unreadablePayload = {
+		permissionDeniedCount: 0,
+		corruptCount: 0,
+		permissionDeniedFolders: [],
+		corruptFolders: []
+	};
+
+	const upstream = http.createServer((req, res) => {
+		req.resume();
+		req.on("end", () => {
+			res.setHeader("Content-Type", "application/json");
+			if (req.url === "/api/admin/unreadable") {
+				res.end(JSON.stringify(unreadablePayload));
+				return;
+			}
+			res.end(JSON.stringify([{ id: "p1", type: "IMAGE", exifInfo: {} }]));
+		});
+	});
+	await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+	const upPort = upstream.address().port;
+
+	const controller = createSlideshowController({ sendNotification() {} });
+	const app = createMiniExpressApp();
+	const nasServer = http.createServer((req, res) => app.handle(req, res));
+	await new Promise((r) => nasServer.listen(0, "127.0.0.1", r));
+	const nasPort = nasServer.address().port;
+	const realScriptsDir = path.resolve(__dirname, "../../../scripts");
+
+	registerShortcutsAndControlRoutes(app, controller, {
+		scriptsDir: realScriptsDir,
+		localPort: nasPort
+	});
+
+	try {
+		await controller.configure("mod_health", {
+			slideshowSpeed: 60000,
+			prefetchNext: false,
+			sources: [{ url: `http://127.0.0.1:${upPort}`, apiKey: "healthKey", mode: "random" }]
+		});
+
+		// Healthy library: Sync Status emits only SYNC lines (no toast warning), Library Health prints ✅
+		const syncOk = await httpRequest(nasPort, "POST", "/shortcuts/run/Display/04-sync-status.sh", {
+			"x-api-key": "healthKey"
+		});
+		assert.equal(syncOk.status, 200);
+		assert.doesNotMatch(syncOk.body, /permission-denied/);
+
+		const healthOk = await httpRequest(nasPort, "POST", "/shortcuts/run/Slideshow/06-library-health.sh", {
+			"x-api-key": "healthKey"
+		});
+		assert.equal(healthOk.status, 200);
+		assert.match(healthOk.body, /✅ Library healthy/);
+
+		// Broken permissions appear: both Sync Status and Library Health report exact counts
+		unreadablePayload = {
+			permissionDeniedCount: 14,
+			corruptCount: 2,
+			permissionDeniedFolders: [{ folder: "Family/Hoc 2021-2022", count: 14 }]
+		};
+		const syncWarn = await httpRequest(nasPort, "POST", "/shortcuts/run/Display/04-sync-status.sh", {
+			"x-api-key": "healthKey"
+		});
+		assert.equal(syncWarn.status, 200);
+		assert.match(syncWarn.body, /⚠️ 14 permission-denied files/);
+
+		const healthWarn = await httpRequest(nasPort, "POST", "/shortcuts/run/Slideshow/06-library-health.sh", {
+			"x-api-key": "healthKey"
+		});
+		assert.equal(healthWarn.status, 200);
+		assert.match(healthWarn.body, /🔒 14 permission-denied \(Family\/Hoc 2021-2022: 14\)/);
+		assert.match(healthWarn.body, /⚠️ 2 corrupt/);
+	} finally {
+		controller.stopAll();
+		nasServer.close();
+		upstream.close();
+	}
+});

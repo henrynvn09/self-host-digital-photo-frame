@@ -428,6 +428,20 @@ function registerShortcutsAndControlRoutes(expressApp, controller, {
 		sendJson(res, 200, controller.getStatus());
 	});
 
+	expressApp.get("/mediabackground/control/library-health", async (req, res) => {
+		if (!limiter.guard(req, res, getApiKey())) return;
+		if (!controller || typeof controller.getLibraryHealth !== "function") {
+			sendJson(res, 200, { permissionDeniedCount: 0, corruptCount: 0 });
+			return;
+		}
+		try {
+			const health = await controller.getLibraryHealth();
+			sendJson(res, 200, health);
+		} catch (err) {
+			sendJson(res, 502, { error: err.message || "Failed to query library health" });
+		}
+	});
+
 	expressApp.post("/mediabackground/control/next", async (req, res) => {
 		if (!limiter.guard(req, res, getApiKey())) return;
 		try {

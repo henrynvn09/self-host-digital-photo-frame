@@ -881,15 +881,25 @@ func synthesizeTestVideo(t *testing.T, path string, width, height, fps int, dura
 	}
 
 	if rotateDeg != 0 {
-		rotArgs := []string{
+		// FFmpeg 7+ sets QuickTime display matrix via -display_rotation before -i; older FFmpeg 5/6 uses -metadata:s:v:0 rotate=.
+		rotArgsNew := []string{
 			"-y", "-hide_banner", "-loglevel", "error",
+			"-display_rotation:v:0", strconv.Itoa(rotateDeg),
 			"-i", rawTmp,
 			"-c", "copy",
-			"-metadata:s:v:0", fmt.Sprintf("rotate=%d", rotateDeg),
 			path,
 		}
-		if out, err := exec.Command("ffmpeg", rotArgs...).CombinedOutput(); err != nil {
-			t.Fatalf("apply rotation %d to %s: %v (%s)", rotateDeg, path, err, strings.TrimSpace(string(out)))
+		if _, err := exec.Command("ffmpeg", rotArgsNew...).CombinedOutput(); err != nil {
+			rotArgsLegacy := []string{
+				"-y", "-hide_banner", "-loglevel", "error",
+				"-i", rawTmp,
+				"-c", "copy",
+				"-metadata:s:v:0", fmt.Sprintf("rotate=%d", rotateDeg),
+				path,
+			}
+			if out, err2 := exec.Command("ffmpeg", rotArgsLegacy...).CombinedOutput(); err2 != nil {
+				t.Fatalf("apply rotation %d to %s: %v (%s)", rotateDeg, path, err2, strings.TrimSpace(string(out)))
+			}
 		}
 	}
 }
@@ -1308,5 +1318,57 @@ func TestVideoIndexingSearchBackdropAndMJPEGStream(t *testing.T) {
 	discElapsed := time.Since(discStart)
 	if discElapsed > 2500*time.Millisecond {
 		t.Fatalf("expected client disconnect to abort 10s stream promptly (<2.5s), took %v", discElapsed)
+	}
+}
+
+func TestAdminUnreadableEndpointAndRuntimeFeedback(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("skipping chmod 000 permission test when running as root")
+	}
+	env := setupTestEnv(t, 1024, "memory")
+
+	lockedRel := "Family/Trip/locked_20250501.jpg"
+	lockedFull := filepath.Join(env.photosDir, filepath.FromSlash(lockedRel))
+	writePNG(t, lockedFull, 200, 200)
+	if err := os.Chmod(lockedFull, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockedFull, 0o644) })
+
+	badBodyRel := "Family/Trip/corrupt_20250502.jpg"
+	badBodyFull := filepath.Join(env.photosDir, filepath.FromSlash(badBodyRel))
+	if err := os.WriteFile(badBodyFull, []byte("readable-but-not-an-image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := env.doJSON(t, "POST", "/api/admin/scan", nil, true); rec.Code != http.StatusOK {
+		t.Fatalf("scan failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Trigger runtime 422 on corrupt_20250502.jpg -> feeds back into scanner unreadable report
+	badID := scanner.DeterministicUUID(badBodyRel)
+	warmRec := env.doJSON(t, "POST", "/api/assets/"+badID+"/warm", nil, true)
+	if warmRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on corrupt photo /warm, got %d", warmRec.Code)
+	}
+
+	unauth := env.doJSON(t, "GET", "/api/admin/unreadable", nil, false)
+	if unauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without api key on /api/admin/unreadable, got %d", unauth.Code)
+	}
+
+	repRec := env.doJSON(t, "GET", "/api/admin/unreadable", nil, true)
+	if repRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/admin/unreadable failed: %d %s", repRec.Code, repRec.Body.String())
+	}
+	var report scanner.UnreadableReport
+	if err := json.Unmarshal(repRec.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.PermissionDeniedCount != 1 || report.CorruptCount != 1 {
+		t.Fatalf("unexpected unreadable counts: %+v", report)
+	}
+	if report.PermissionDenied[0].RelPath != lockedRel || report.Corrupt[0].RelPath != badBodyRel {
+		t.Fatalf("unexpected unreadable paths: %+v", report)
 	}
 }

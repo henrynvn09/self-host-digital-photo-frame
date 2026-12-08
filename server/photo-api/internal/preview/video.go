@@ -65,7 +65,19 @@ func isVideoPath(path string) bool {
 	}
 }
 
+func checkSourceReadable(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("%w: open %s: %w", ErrMediaUnreadable, path, err)
+	}
+	_ = f.Close()
+	return nil
+}
+
 func decodeVideoFrame(ctx context.Context, path string) (image.Image, error) {
+	if err := checkSourceReadable(path); err != nil {
+		return nil, err
+	}
 	frameCtx, cancel := context.WithTimeout(ctx, videoTranscodeTimeout)
 	defer cancel()
 
@@ -177,6 +189,9 @@ func (c *Cache) GetOrGenerateVideoPreview(
 }
 
 func (c *Cache) generateVideoPreviewBytes(ctx context.Context, key videoPreviewKey, sourcePath string) ([]byte, error) {
+	if err := checkSourceReadable(sourcePath); err != nil {
+		return nil, err
+	}
 	select {
 	case c.videoSem <- struct{}{}:
 		defer func() { <-c.videoSem }()

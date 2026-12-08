@@ -22,6 +22,7 @@ const DEFAULT_INFO_FIELDS = ["date", "geo", "count", "album"];
 const DEFAULT_TIMEOUT_MS = 15000;
 const POOL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const EMPTY_RETRY_MS = 60 * 1000;
+const BROKEN_ASSET_TTL_MS = 10 * 60 * 1000;
 
 const VALID_MODES = new Set(["anniversary", "random", "metadata", "memory"]);
 const VALID_INFO_FIELDS = new Set(["date", "geo", "count", "album"]);
@@ -594,6 +595,40 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 		session.pausedUntilMs = 0;
 	}
 
+	function markBrokenAsset(session, assetId) {
+		if (!session || !assetId) {
+			return;
+		}
+		if (!session.brokenIds) {
+			session.brokenIds = new Map();
+		}
+		session.brokenIds.set(assetId, nowFn().getTime() + BROKEN_ASSET_TTL_MS);
+	}
+
+	function filterHealthyAssets(session, list) {
+		if (!Array.isArray(list) || list.length === 0) {
+			return [];
+		}
+		if (!session || !session.brokenIds || session.brokenIds.size === 0) {
+			return list;
+		}
+		const nowMs = nowFn().getTime();
+		return list.filter((item) => {
+			if (!item || !item.id) {
+				return false;
+			}
+			const expiresAt = session.brokenIds.get(item.id);
+			if (!expiresAt) {
+				return true;
+			}
+			if (nowMs >= expiresAt) {
+				session.brokenIds.delete(item.id);
+				return true;
+			}
+			return false;
+		});
+	}
+
 	function clearTimers(session, { keepPauseTimer = false } = {}) {
 		if (session.slideTimer) {
 			clearTimeout(session.slideTimer);
@@ -776,9 +811,12 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 						body: { size: 10 },
 						timeout: source.timeout
 					});
-					const valid = Array.isArray(data)
-						? data.filter((item) => item && typeof item.id === "string" && item.id.length > 0)
-						: [];
+					const valid = filterHealthyAssets(
+						session,
+						Array.isArray(data)
+							? data.filter((item) => item && typeof item.id === "string" && item.id.length > 0)
+							: []
+					);
 					if (valid.length > 0) {
 						session.activeSourceIndex = idx;
 						session.assets = valid;
@@ -799,11 +837,12 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 
 		for (let idx = 0; idx < sources.length; idx++) {
 			try {
-				const items = await fetchSourceAssets(sources[idx], {
+				const fetched = await fetchSourceAssets(sources[idx], {
 					now: nowFn(),
 					randomFn,
 					logger
 				});
+				const items = filterHealthyAssets(session, fetched);
 				if (items.length > 0) {
 					if (items.length > 1 && prevAssetId && items[0].id === prevAssetId && sources[idx].sortBy === "random") {
 						[items[0], items[1]] = [items[1], items[0]];
@@ -928,10 +967,27 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 			if (session.activeWarm === warmEntry) {
 				session.activeWarm = null;
 			}
+			if (!result.timedOut) {
+				markBrokenAsset(session, candidate.id);
+				session.assets.splice(candidateIdx, 1);
+				candidateIdx -= 1;
+			}
 		}
 
 		if (!session.suspended && session.generation === gen) {
-			scheduleNextTick(session);
+			// When trailing slide(s) at the end of a multi-slide pool fail warm, wrap/refresh immediately
+			// instead of staying stuck on session.index and retrying the broken tail every tick.
+			if (session.index > 0) {
+				await loadAndShow(session);
+				return;
+			}
+			if (session.retryTimer) {
+				clearTimeout(session.retryTimer);
+			}
+			session.retryTimer = setTimeout(() => {
+				session.retryTimer = null;
+				loadAndShow(session).catch(() => {});
+			}, EMPTY_RETRY_MS);
 		}
 	}
 
@@ -1034,29 +1090,52 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 			return buildStatusSnapshot(session);
 		}
 
-		const len = session.assets.length;
 		const step = direction < 0 ? -1 : 1;
-		const nextIdx = (session.index + step + len) % len;
 		const gen = session.generation;
+		let attempts = session.assets.length;
+		let cursor = session.index;
 
-		if (session.config.prefetchNext && session.config.coldCacheHoldMs > 0) {
+		while (attempts > 0 && session.assets.length > 0) {
+			attempts -= 1;
+			const len = session.assets.length;
+			const nextIdx = ((cursor + step) % len + len) % len;
 			const candidate = session.assets[nextIdx];
-			const warmEntry = startWarmOperation(session, candidate);
-			session.activeWarm = warmEntry;
-			await awaitCandidateWarm(session, warmEntry, session.config.coldCacheHoldMs);
-			if (session.suspended || session.generation !== gen) {
-				return buildStatusSnapshot(session);
+
+			if (session.config.prefetchNext && session.config.coldCacheHoldMs > 0) {
+				const warmEntry = startWarmOperation(session, candidate);
+				session.activeWarm = warmEntry;
+				const warmRes = await awaitCandidateWarm(session, warmEntry, session.config.coldCacheHoldMs);
+				if (session.suspended || session.generation !== gen) {
+					return buildStatusSnapshot(session);
+				}
+				if (session.activeWarm === warmEntry) {
+					session.activeWarm = null;
+				}
+				if (!warmRes.ok && !warmRes.timedOut) {
+					if (logger && typeof logger.warn === "function") {
+						logger.warn(
+							`[MMM-MediaBackground] Skipping asset ${candidate.id} during manual step (${warmRes.error || "failed"})`
+						);
+					}
+					markBrokenAsset(session, candidate.id);
+					session.assets.splice(nextIdx, 1);
+					if (!session.assets.length) {
+						await loadAndShow(session);
+						return buildStatusSnapshot(session);
+					}
+					cursor = step > 0 ? nextIdx - 1 : nextIdx;
+					continue;
+				}
 			}
-			if (session.activeWarm === warmEntry) {
-				session.activeWarm = null;
+
+			session.index = nextIdx;
+			if (session.paused) {
+				armPauseAutoResume(session);
 			}
+			dispatchCurrent(session);
+			return buildStatusSnapshot(session);
 		}
 
-		session.index = nextIdx;
-		if (session.paused) {
-			armPauseAutoResume(session);
-		}
-		dispatchCurrent(session);
 		return buildStatusSnapshot(session);
 	}
 
@@ -1086,7 +1165,8 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 					retryTimer: null,
 					holdTimer: null,
 					pauseAutoResumeTimer: null,
-					activeWarm: null
+					activeWarm: null,
+					brokenIds: new Map()
 				};
 				sessions.set(identifier, session);
 				await loadAndShow(session);
@@ -1096,6 +1176,7 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 			session.generation += 1;
 			clearTimers(session, { keepPauseTimer: true });
 			session.config = config;
+			session.brokenIds = new Map();
 			session.suspended = false;
 			if (session.paused) {
 				armPauseAutoResume(session);
@@ -1113,6 +1194,32 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 
 		getStatus(identifier) {
 			return buildStatusSnapshot(getPrimarySession(identifier));
+		},
+
+		async getLibraryHealth(identifier) {
+			const empty = {
+				updatedAt: "",
+				permissionDeniedCount: 0,
+				corruptCount: 0,
+				permissionDeniedFolders: [],
+				corruptFolders: [],
+				permissionDenied: [],
+				corrupt: []
+			};
+			const session = getPrimarySession(identifier);
+			if (!session || !session.config || !Array.isArray(session.config.sources) || !session.config.sources.length) {
+				return empty;
+			}
+			const source = session.config.sources[session.activeSourceIndex] || session.config.sources[0];
+			if (!source || !source.url) {
+				return empty;
+			}
+			const data = await requestJson(source.url, "/api/admin/unreadable", {
+				method: "GET",
+				apiKey: source.apiKey,
+				timeout: source.timeout || DEFAULT_TIMEOUT_MS
+			});
+			return Object.assign({}, empty, data || {});
 		},
 
 		setPaused(nextPaused, identifier) {
@@ -1221,6 +1328,7 @@ function createSlideshowController({ sendNotification, logger = null, nowFn = ()
 		skipBrokenAsset(identifier, assetId) {
 			const session = sessions.get(identifier);
 			if (!session || session.suspended || !session.assets.length) return;
+			markBrokenAsset(session, assetId);
 			const current = session.assets[session.index];
 			if (current && current.id === assetId) {
 				session.generation += 1;

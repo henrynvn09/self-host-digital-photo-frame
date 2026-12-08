@@ -5,8 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,4 +192,148 @@ func TestRealHEICFileIfProvided(t *testing.T) {
 	}
 	dt := extractEXIFDate(x)
 	t.Logf("Parsed real HEIC: lat=%.6f lon=%.6f date=%s", lat, lon, dt.Format(time.RFC3339))
+}
+
+func TestPermissionDeniedAndRuntimeCorruptTracking(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("skipping chmod 000 permission test when running as root")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+	libDir := filepath.Join(tmp, "photos")
+	dataDir := filepath.Join(tmp, "data")
+	if err := os.MkdirAll(filepath.Join(libDir, "Family"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(libDir, "LockedAlbum"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	okRel := "Family/ok_20250101.jpg"
+	lockedPhotoRel := "Family/locked_20250102.jpg"
+	lockedVidRel := "Family/locked_20250103.mov"
+	runtimeCorruptRel := "Family/truncated_20250104.jpg"
+
+	for _, rel := range []string{okRel, lockedPhotoRel, lockedVidRel, runtimeCorruptRel} {
+		if err := os.WriteFile(filepath.Join(libDir, filepath.FromSlash(rel)), []byte("stub-bytes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "LockedAlbum", "inside.jpg"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lockedPhotoFull := filepath.Join(libDir, filepath.FromSlash(lockedPhotoRel))
+	lockedVidFull := filepath.Join(libDir, filepath.FromSlash(lockedVidRel))
+	lockedDirFull := filepath.Join(libDir, "LockedAlbum")
+	if err := os.Chmod(lockedPhotoFull, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockedVidFull, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockedDirFull, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(lockedPhotoFull, 0o644)
+		_ = os.Chmod(lockedVidFull, 0o644)
+		_ = os.Chmod(lockedDirFull, 0o755)
+	})
+
+	st, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	sc := New(libDir, "", nil, st, nil, Options{DataDir: dataDir})
+
+	// 1. Initial scan indexes only readable photos and records 3 permission-denied items (2 files + 1 dir).
+	stats1, err := sc.Scan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats1.Added != 2 || stats1.PermissionDenied != 3 || stats1.Errors != 3 {
+		t.Fatalf("scan1 stats = %+v, want Added=2 PermissionDenied=3 Errors=3", stats1)
+	}
+	if got, _ := st.GetAsset(ctx, DeterministicUUID(lockedPhotoRel)); got != nil {
+		t.Fatalf("expected locked photo %s to be excluded from SQLite index", lockedPhotoRel)
+	}
+
+	permTxt, err := os.ReadFile(filepath.Join(dataDir, PermissionDeniedReportFile))
+	if err != nil {
+		t.Fatalf("read permission-denied.txt: %v", err)
+	}
+	for _, wantSub := range []string{"# Total: 3", lockedPhotoRel, lockedVidRel, "LockedAlbum/"} {
+		if !strings.Contains(string(permTxt), wantSub) {
+			t.Fatalf("permission-denied.txt missing %q:\n%s", wantSub, string(permTxt))
+		}
+	}
+
+	// 2. Runtime decode discovers truncated_20250104.jpg is corrupt -> writes corrupt-media.txt immediately
+	// and prunes it from SQLite on the next scan while unchanged.
+	corruptFull := filepath.Join(libDir, filepath.FromSlash(runtimeCorruptRel))
+	sc.RecordRuntimeFailure(runtimeCorruptRel, corruptFull, errors.New("media asset unreadable or corrupt: unexpected EOF"))
+
+	corruptTxt, err := os.ReadFile(filepath.Join(dataDir, CorruptMediaReportFile))
+	if err != nil {
+		t.Fatalf("read corrupt-media.txt: %v", err)
+	}
+	if !strings.Contains(string(corruptTxt), runtimeCorruptRel) {
+		t.Fatalf("corrupt-media.txt missing %q:\n%s", runtimeCorruptRel, string(corruptTxt))
+	}
+
+	// Also revoke read permission on ok_20250101.jpg to verify previously indexed assets get pruned.
+	okFull := filepath.Join(libDir, filepath.FromSlash(okRel))
+	if err := os.Chmod(okFull, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(okFull, 0o644) })
+
+	stats2, err := sc.Scan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats2.Deleted != 2 || stats2.PermissionDenied != 4 || stats2.Corrupt != 1 {
+		t.Fatalf("scan2 stats = %+v, want Deleted=2 PermissionDenied=4 Corrupt=1", stats2)
+	}
+	if got, _ := st.GetAsset(ctx, DeterministicUUID(runtimeCorruptRel)); got != nil {
+		t.Fatalf("expected runtime-corrupt asset to be pruned on next scan")
+	}
+	if got, _ := st.GetAsset(ctx, DeterministicUUID(okRel)); got != nil {
+		t.Fatalf("expected newly permission-denied asset to be pruned on next scan")
+	}
+
+	// 3. Remediating permissions restores assets with the same deterministic UUID and clears permission-denied.txt.
+	for _, p := range []string{okFull, lockedPhotoFull} {
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(lockedDirFull, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(lockedVidFull) // remove stub .mov so only real/valid photos remain
+
+	// Also test runtime permission error classification via fs.ErrPermission
+	sc.RecordRuntimeFailure("Family/temp.jpg", lockedVidFull, fs.ErrNotExist)
+
+	stats3, err := sc.Scan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats3.Added != 3 || stats3.PermissionDenied != 0 || stats3.Corrupt != 1 {
+		t.Fatalf("scan3 stats = %+v, want Added=3 PermissionDenied=0 Corrupt=1", stats3)
+	}
+	permTxtAfter, err := os.ReadFile(filepath.Join(dataDir, PermissionDeniedReportFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(permTxtAfter), "# Total: 0") {
+		t.Fatalf("expected permission-denied.txt to clear to Total: 0, got:\n%s", string(permTxtAfter))
+	}
 }

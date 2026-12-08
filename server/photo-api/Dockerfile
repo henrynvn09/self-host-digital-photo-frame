@@ -25,7 +25,7 @@ RUN curl -fsSL https://download.geonames.org/export/dump/cities1000.zip -o citie
     && curl -fsSL https://download.geonames.org/export/dump/admin1CodesASCII.txt -o admin1CodesASCII.txt \
     && curl -fsSL https://download.geonames.org/export/dump/countryInfo.txt -o countryInfo.txt
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

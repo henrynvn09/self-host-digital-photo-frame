@@ -3,12 +3,15 @@ package preview_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -154,4 +157,53 @@ func TestCacheMemoryMode(t *testing.T) {
 
 	// Evict should remove from memory
 	cache.Evict("asset-001")
+}
+
+func TestHEICMisnamedJPEGFallbackAndNegativeCacheFormatting(t *testing.T) {
+	dataDir := t.TempDir()
+	photosDir := t.TempDir()
+
+	// 1. Valid JPEG bytes saved under a .HEIC extension should decode via fallback even when heif-convert fails.
+	misnamedPath := createTestJPEG(t, photosDir, "IMG_1279.HEIC", 320, 240)
+
+	cache, err := preview.NewCache(dataDir, preview.Options{Mode: "memory", MaxMB: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	res, err := cache.GetOrGenerate(ctx, "heic-jpeg-1", misnamedPath, 1)
+	if err != nil || len(res.Data) == 0 {
+		t.Fatalf("expected misnamed JPEG .HEIC to decode cleanly via fallback, got err=%v len=%d", err, len(res.Data))
+	}
+
+	// 2. Truly corrupt .HEIC fails once, then hits negative cache without double-wrapping ErrMediaUnreadable.
+	corruptPath := filepath.Join(photosDir, "corrupt.HEIC")
+	if err := os.WriteFile(corruptPath, []byte("not-an-image-at-all"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err1 := cache.GetOrGenerate(ctx, "heic-bad-1", corruptPath, 1)
+	if !errors.Is(err1, preview.ErrMediaUnreadable) || errors.Is(err1, preview.ErrNegativeCached) {
+		t.Fatalf("first failure err = %v, want ErrMediaUnreadable and not ErrNegativeCached", err1)
+	}
+	_, err2 := cache.GetOrGenerate(ctx, "heic-bad-1", corruptPath, 1)
+	if !errors.Is(err2, preview.ErrMediaUnreadable) || !errors.Is(err2, preview.ErrNegativeCached) {
+		t.Fatalf("second failure err = %v, want both ErrMediaUnreadable and ErrNegativeCached", err2)
+	}
+	if strings.Count(err2.Error(), preview.ErrMediaUnreadable.Error()) != 1 {
+		t.Fatalf("expected single ErrMediaUnreadable prefix on cached error, got %q", err2.Error())
+	}
+
+	// 3. Permission-denied .HEIC preserves fs.ErrPermission immediately without spawning converters.
+	if os.Getuid() != 0 {
+		permPath := filepath.Join(photosDir, "locked.HEIC")
+		if err := os.WriteFile(permPath, []byte("locked"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(permPath, 0o644)
+		_, permErr := cache.GetOrGenerate(ctx, "heic-perm-1", permPath, 1)
+		if !errors.Is(permErr, fs.ErrPermission) {
+			t.Fatalf("expected fs.ErrPermission on locked .HEIC, got %v", permErr)
+		}
+	}
 }

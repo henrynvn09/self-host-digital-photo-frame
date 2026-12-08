@@ -150,6 +150,7 @@ func main() {
 		sc = scanner.New(cfg.LibraryDir, cfg.GeoNamesDir, cfg.ExcludePatterns, st, cache, scanner.Options{
 			MinVideoSeconds:     cfg.MinVideoSeconds,
 			LivePhotoMaxSeconds: cfg.LivePhotoMaxSeconds,
+			DataDir:             activeDataDir,
 		})
 
 		// Run initial scan in background so /api/server/ping is healthy immediately

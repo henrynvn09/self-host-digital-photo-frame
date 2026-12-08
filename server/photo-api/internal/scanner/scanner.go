@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
@@ -54,6 +55,7 @@ const (
 type Options struct {
 	MinVideoSeconds     float64
 	LivePhotoMaxSeconds float64
+	DataDir             string
 }
 
 func DefaultOptions() Options {
@@ -71,12 +73,14 @@ var (
 )
 
 type Stats struct {
-	Added      int   `json:"added"`
-	Updated    int   `json:"updated"`
-	Deleted    int   `json:"deleted"`
-	Skipped    int   `json:"skipped"`
-	Errors     int   `json:"errors"`
-	DurationMs int64 `json:"durationMs"`
+	Added            int   `json:"added"`
+	Updated          int   `json:"updated"`
+	Deleted          int   `json:"deleted"`
+	Skipped          int   `json:"skipped"`
+	Errors           int   `json:"errors"`
+	PermissionDenied int   `json:"permissionDenied"`
+	Corrupt          int   `json:"corrupt"`
+	DurationMs       int64 `json:"durationMs"`
 }
 
 type probedVideoDuration struct {
@@ -99,6 +103,7 @@ type scanCandidate struct {
 type Scanner struct {
 	libraryDir          string
 	geoNamesDir         string
+	dataDir             string
 	excludePatterns     []string
 	minVideoSeconds     float64
 	livePhotoMaxSeconds float64
@@ -107,6 +112,11 @@ type Scanner struct {
 
 	mu     sync.Mutex
 	probed map[string]probedVideoDuration
+
+	unreadableMu        sync.Mutex
+	unreadable          map[string]UnreadableEntry
+	runtimeUnreadable   map[string]UnreadableEntry
+	unreadableUpdatedAt time.Time
 }
 
 func New(libraryDir, geoNamesDir string, excludePatterns []string, st *store.Store, cache *preview.Cache, opts ...Options) *Scanner {
@@ -118,16 +128,20 @@ func New(libraryDir, geoNamesDir string, excludePatterns []string, st *store.Sto
 		if opts[0].LivePhotoMaxSeconds >= 0 {
 			resolved.LivePhotoMaxSeconds = opts[0].LivePhotoMaxSeconds
 		}
+		resolved.DataDir = opts[0].DataDir
 	}
 	return &Scanner{
 		libraryDir:          libraryDir,
 		geoNamesDir:         geoNamesDir,
+		dataDir:             resolved.DataDir,
 		excludePatterns:     excludePatterns,
 		minVideoSeconds:     resolved.MinVideoSeconds,
 		livePhotoMaxSeconds: resolved.LivePhotoMaxSeconds,
 		store:               st,
 		cache:               cache,
 		probed:              make(map[string]probedVideoDuration),
+		unreadable:          make(map[string]UnreadableEntry),
+		runtimeUnreadable:   make(map[string]UnreadableEntry),
 	}
 }
 
@@ -160,6 +174,37 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 		return stats, fmt.Errorf("list existing assets: %w", err)
 	}
 
+	s.unreadableMu.Lock()
+	prevUnreadable := make(map[string]UnreadableEntry, len(s.unreadable))
+	for k, v := range s.unreadable {
+		prevUnreadable[k] = v
+	}
+	runtimeSnap := make(map[string]UnreadableEntry, len(s.runtimeUnreadable))
+	for k, v := range s.runtimeUnreadable {
+		runtimeSnap[k] = v
+	}
+	s.unreadableMu.Unlock()
+
+	nextUnreadable := make(map[string]UnreadableEntry)
+	recordUnreadable := func(entry UnreadableEntry) {
+		stats.Errors++
+		if entry.Reason == ReasonPermissionDenied {
+			stats.PermissionDenied++
+		} else {
+			stats.Corrupt++
+		}
+		nextUnreadable[entry.RelPath] = entry
+		old, existed := prevUnreadable[entry.RelPath]
+		if !existed || old.Reason != entry.Reason || old.IsDir != entry.IsDir || old.hasStat != entry.hasStat || old.mtime != entry.mtime || old.size != entry.size {
+			slog.Warn("unreadable library path skipped",
+				"path", entry.RelPath,
+				"reason", entry.Reason,
+				"is_dir", entry.IsDir,
+				"detail", entry.Detail,
+			)
+		}
+	}
+
 	seen := make(map[string]bool, len(existing))
 	var geoResolver *geo.Resolver
 	geoLoaded := false
@@ -185,6 +230,37 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 			return ctx.Err()
 		}
 		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrNotExist) {
+				return nil
+			}
+			baseName := filepath.Base(path)
+			if path != s.libraryDir && shouldSkipDir(baseName, path, s.libraryDir, s.excludePatterns) {
+				if d != nil && d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			relPath, relErr := filepath.Rel(s.libraryDir, path)
+			relSlash := filepath.ToSlash(path)
+			if relErr == nil {
+				relSlash = filepath.ToSlash(relPath)
+			}
+			if matchesAnyExclude(relSlash, baseName, s.excludePatterns) {
+				return nil
+			}
+			if errors.Is(walkErr, fs.ErrPermission) {
+				isDir := d == nil || d.IsDir()
+				recordUnreadable(UnreadableEntry{
+					RelPath: relSlash,
+					Reason:  ReasonPermissionDenied,
+					Detail:  "permission denied",
+					IsDir:   isDir,
+				})
+				if d != nil && d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			slog.Warn("walk error", "path", path, "error", walkErr)
 			stats.Errors++
 			return nil
@@ -223,6 +299,17 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 
 		info, err := d.Info()
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if errors.Is(err, fs.ErrPermission) {
+				recordUnreadable(UnreadableEntry{
+					RelPath: relSlash,
+					Reason:  ReasonPermissionDenied,
+					Detail:  "permission denied",
+				})
+				return nil
+			}
 			stats.Errors++
 			return nil
 		}
@@ -258,6 +345,41 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 	for _, c := range candidates {
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
+		}
+
+		// Verify read permission in Go upfront so EACCES on photos or videos is caught in microseconds
+		// without indexing unplayable assets or spawning failing ffprobe subprocesses.
+		f, openErr := os.Open(c.fullPath)
+		if openErr != nil {
+			if errors.Is(openErr, fs.ErrNotExist) {
+				continue
+			}
+			reason := ReasonCorrupt
+			detail := openErr.Error()
+			if errors.Is(openErr, fs.ErrPermission) {
+				reason = ReasonPermissionDenied
+				detail = "permission denied"
+			}
+			recordUnreadable(UnreadableEntry{
+				RelPath: c.relSlash,
+				Reason:  reason,
+				Detail:  detail,
+				mtime:   c.mtime,
+				size:    c.size,
+				hasStat: true,
+			})
+			continue
+		}
+		_ = f.Close()
+
+		// Skip and prune unchanged files already known to be corrupt from a previous scan or runtime decode.
+		if known, ok := runtimeSnap[c.relSlash]; ok && known.Reason == ReasonCorrupt && known.hasStat && known.mtime == c.mtime && known.size == c.size {
+			recordUnreadable(known)
+			continue
+		}
+		if known, ok := prevUnreadable[c.relSlash]; ok && known.Reason == ReasonCorrupt && known.hasStat && known.mtime == c.mtime && known.size == c.size {
+			recordUnreadable(known)
+			continue
 		}
 
 		prev, inExisting := existing[c.relSlash]
@@ -298,11 +420,14 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 
 			meta, probeErr := probeVideo(ctx, c.fullPath)
 			if probeErr != nil {
-				slog.Warn("ffprobe video asset failed", "path", c.relSlash, "error", probeErr)
-				stats.Errors++
-				if inExisting {
-					seen[c.relSlash] = true
-				}
+				recordUnreadable(UnreadableEntry{
+					RelPath: c.relSlash,
+					Reason:  ReasonCorrupt,
+					Detail:  probeErr.Error(),
+					mtime:   c.mtime,
+					size:    c.size,
+					hasStat: true,
+				})
 				continue
 			}
 
@@ -358,6 +483,26 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 		runtime.GC()
 	}
 
+	nowUTC := time.Now().UTC()
+	s.unreadableMu.Lock()
+	for rel, rtEntry := range s.runtimeUnreadable {
+		if _, wasSnap := runtimeSnap[rel]; !wasSnap {
+			// Concurrent runtime failure recorded while this Scan was in flight.
+			nextUnreadable[rel] = rtEntry
+			continue
+		}
+		if _, kept := nextUnreadable[rel]; !kept {
+			delete(s.runtimeUnreadable, rel)
+		}
+	}
+	s.unreadable = nextUnreadable
+	s.unreadableUpdatedAt = nowUTC
+	report := buildUnreadableReport(s.unreadable, s.unreadableUpdatedAt)
+	dataDir := s.dataDir
+	s.unreadableMu.Unlock()
+
+	writeReportFiles(dataDir, report)
+
 	stats.DurationMs = time.Since(start).Milliseconds()
 	slog.Info("scan completed",
 		"added", stats.Added,
@@ -365,6 +510,8 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 		"deleted", stats.Deleted,
 		"skipped", stats.Skipped,
 		"errors", stats.Errors,
+		"permission_denied", stats.PermissionDenied,
+		"corrupt", stats.Corrupt,
 		"duration_ms", stats.DurationMs,
 	)
 	return stats, nil

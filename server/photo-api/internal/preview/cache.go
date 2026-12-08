@@ -43,6 +43,9 @@ const defaultNegativeCacheTTL = 10 * time.Minute
 // ErrMediaUnreadable indicates that a source Asset is missing, unreadable, truncated, or corrupt.
 var ErrMediaUnreadable = errors.New("media asset unreadable or corrupt")
 
+// ErrNegativeCached marks a fast failure returned from the short-TTL negative cache.
+var ErrNegativeCached = errors.New("cached")
+
 type negCacheEntry struct {
 	errMsg    string
 	expiresAt time.Time
@@ -354,7 +357,7 @@ func (c *Cache) checkNegative(assetID, sourcePath string) error {
 		delete(c.negItems, key)
 		return nil
 	}
-	return fmt.Errorf("%w: %s (cached)", ErrMediaUnreadable, entry.errMsg)
+	return fmt.Errorf("%w: %s (%w)", ErrMediaUnreadable, entry.errMsg, ErrNegativeCached)
 }
 
 func (c *Cache) recordNegative(assetID, sourcePath string, err error) {
@@ -363,6 +366,7 @@ func (c *Cache) recordNegative(assetID, sourcePath string, err error) {
 	}
 	key := c.negativeKey(assetID, sourcePath)
 	now := time.Now()
+	msg := strings.TrimPrefix(err.Error(), ErrMediaUnreadable.Error()+": ")
 
 	c.negMu.Lock()
 	defer c.negMu.Unlock()
@@ -374,7 +378,7 @@ func (c *Cache) recordNegative(assetID, sourcePath string, err error) {
 		}
 	}
 	c.negItems[key] = negCacheEntry{
-		errMsg:    err.Error(),
+		errMsg:    msg,
 		expiresAt: now.Add(c.negTTL),
 	}
 }
@@ -598,11 +602,7 @@ func (c *Cache) writeToDisk(targetPath string, data []byte) error {
 	return os.Rename(tmpPath, targetPath)
 }
 
-func decodeImage(ctx context.Context, path string) (image.Image, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext == ".heic" || ext == ".heif" {
-		return decodeHEIC(ctx, path)
-	}
+func decodeStandardImage(path string) (image.Image, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("%w: open %s: %w", ErrMediaUnreadable, path, err)
@@ -615,7 +615,22 @@ func decodeImage(ctx context.Context, path string) (image.Image, error) {
 	return img, nil
 }
 
+func decodeImage(ctx context.Context, path string) (image.Image, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".heic" || ext == ".heif" {
+		return decodeHEIC(ctx, path)
+	}
+	return decodeStandardImage(path)
+}
+
 func decodeHEIC(ctx context.Context, path string) (image.Image, error) {
+	// Check read permission upfront so EACCES fails immediately with fs.ErrPermission preserved.
+	probeFile, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: open %s: %w", ErrMediaUnreadable, path, err)
+	}
+	_ = probeFile.Close()
+
 	tmpFile, err := os.CreateTemp("", "heif-*.jpg")
 	if err != nil {
 		return nil, err
@@ -626,6 +641,13 @@ func decodeHEIC(ctx context.Context, path string) (image.Image, error) {
 
 	cmd := exec.CommandContext(ctx, "heif-convert", "-q", "92", path, tmpPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
+		// Recover misnamed JPEGs/PNGs/WebPs saved with a .HEIC extension, then try ffmpeg before giving up.
+		if img, stdErr := decodeStandardImage(path); stdErr == nil {
+			return img, nil
+		}
+		if img, ffErr := decodeVideoFrame(ctx, path); ffErr == nil {
+			return img, nil
+		}
 		return nil, fmt.Errorf("%w: heif-convert %s: %w (%s)", ErrMediaUnreadable, path, err, strings.TrimSpace(string(out)))
 	}
 

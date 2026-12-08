@@ -7,7 +7,7 @@ A self-hosted digital media frame system consisting of a NAS-hosted media indexi
 ### Media Library & Indexing
 
 **Asset**:
-A single indexed photo or video in the library, identified by a deterministic path-based ID and described by its media type, capture date, geographic location, and optional album.
+A single readable, playable photo or video indexed from the library, identified by a deterministic path-based ID and described by its media type, capture date, geographic location, and optional album.
 _Avoid_: Photo, image, video file, media item, file
 
 **Library**:
@@ -15,7 +15,7 @@ The read-only root directory tree on the NAS containing all original source asse
 _Avoid_: Photo folder, volume, storage, bucket
 
 **Scan**:
-An incremental pass over the library that adds new assets, updates changed assets, and removes deleted assets from the index while skipping system directories, excluded paths, and short Live Photo companion clips.
+An incremental pass over the library that adds new assets, updates changed assets, and prunes deleted or unreadable assets from the index—skipping system directories, excluded paths, and short Live Photo companion clips while recording permission-blocked and corrupt paths for remediation.
 _Avoid_: Sync, crawl, import, ingest
 
 **Preview**:

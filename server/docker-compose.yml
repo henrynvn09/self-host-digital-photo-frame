@@ -6,8 +6,10 @@ services:
     mem_limit: 2048m
     memswap_limit: 2048m
     # Match your Synology DSM user/group so DSM ACLs allow reading /photos:ro and writing /data.
-    # Run `id <your-dsm-username>` via SSH on your NAS (commonly 1026:100 on Synology).
+    # Run `id <your-dsm-username>` via SSH on your NAS (commonly 1026:100 on Synology, with GID 101 = administrators).
     user: "${PUID:-1026}:${PGID:-100}"
+    group_add:
+      - "${PGID_ADMIN:-101}"
     restart: unless-stopped
     environment:
       - TZ=${TZ:-America/Los_Angeles}

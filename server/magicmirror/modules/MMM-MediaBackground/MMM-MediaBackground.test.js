@@ -1474,3 +1474,90 @@ test("MMM-MediaBackground handles img.onerror gracefully for both pre-load failu
 		payload: { identifier: instance.identifier, assetId: "vid-midstream-drop" }
 	});
 });
+
+test("createSlideshowController wraps cleanly past trailing 422 assets without getting stuck and skips broken assets on manual Next/Prev", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+
+	const warmCalls = [];
+	const upstream = await startTestHttpServer((req, res) => {
+		req.resume();
+		req.on("end", () => {
+			res.setHeader("Content-Type", "application/json");
+			if (req.url === "/api/admin/unreadable") {
+				res.end(JSON.stringify({
+					permissionDeniedCount: 2,
+					corruptCount: 1,
+					permissionDeniedFolders: [{ folder: "Family", count: 2 }]
+				}));
+				return;
+			}
+			if (req.url.startsWith("/api/assets/") && req.url.includes("/warm")) {
+				warmCalls.push(req.url);
+				if (req.url.includes("/bad-mid/") || req.url.includes("/bad-tail/")) {
+					res.statusCode = 422;
+					res.end(JSON.stringify({ message: "permission denied" }));
+					return;
+				}
+				res.end(JSON.stringify({ status: "ok" }));
+				return;
+			}
+			// Deterministic anniversary-style pool returning the same items (including broken middle and trailing asset)
+			res.end(JSON.stringify([
+				{ id: "ok-0", type: "IMAGE", exifInfo: {} },
+				{ id: "bad-mid", type: "IMAGE", exifInfo: {} },
+				{ id: "ok-1", type: "IMAGE", exifInfo: {} },
+				{ id: "bad-tail", type: "IMAGE", exifInfo: {} }
+			]));
+		});
+	});
+
+	const emitted = [];
+	const controller = createSlideshowController({
+		sendNotification: (name, payload) => emitted.push({ name, payload }),
+		nowFn: () => new Date(Date.UTC(2026, 11, 7, 12, 0, 0)),
+		randomFn: () => 0.99
+	});
+
+	try {
+		await controller.configure("mod_tail", Object.assign({}, MediaBackgroundModule.defaults, {
+			slideshowSpeed: 10000,
+			sources: [{ url: upstream.baseUrl, apiKey: "k", mode: "random", sortBy: "none" }]
+		}));
+		assert.equal(emitted.at(-1).payload.assetId, "ok-0");
+
+		// Manual Next skips bad-mid straight to ok-1 and evicts bad-mid from the pool
+		const nextSnap = await controller.next("mod_tail");
+		assert.equal(emitted.at(-1).payload.assetId, "ok-1");
+		assert.equal(nextSnap.total, 3);
+
+		// Automatic tick from ok-1 hits trailing bad-tail (422) -> evicts bad-tail and wraps straight back to ok-0!
+		await waitUntil(() => warmCalls.some((u) => u.includes("/bad-tail/warm")));
+		const badTailCallsBeforeTick = warmCalls.filter((u) => u.includes("/bad-tail/warm")).length;
+
+		t.mock.timers.tick(10000);
+		await waitUntil(() => emitted.length >= 3);
+		assert.equal(emitted.at(-1).payload.assetId, "ok-0", "must wrap around to ok-0 instead of freezing on ok-1");
+
+		// Subsequent ticks continue cycling ok-0 <-> ok-1 with ZERO repeat /warm calls to bad-mid or bad-tail
+		t.mock.timers.tick(10000);
+		await waitUntil(() => emitted.length >= 4);
+		assert.equal(emitted.at(-1).payload.assetId, "ok-1");
+		assert.equal(
+			warmCalls.filter((u) => u.includes("/bad-tail/warm")).length,
+			badTailCallsBeforeTick,
+			"evicted trailing broken asset must not be re-warmed on future cycles"
+		);
+
+		// Manual Prev from ok-1 steps cleanly back to ok-0
+		await controller.prev("mod_tail");
+		assert.equal(emitted.at(-1).payload.assetId, "ok-0");
+
+		// Library health proxies /api/admin/unreadable cleanly
+		const health = await controller.getLibraryHealth("mod_tail");
+		assert.equal(health.permissionDeniedCount, 2);
+		assert.equal(health.corruptCount, 1);
+	} finally {
+		controller.stopAll();
+		await upstream.close();
+	}
+});

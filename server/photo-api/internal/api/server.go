@@ -73,6 +73,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/assets/{id}/stream", s.handleAssetStream)
 	s.mux.HandleFunc("POST /api/assets/{id}/warm", s.handleAssetWarm)
 	s.mux.HandleFunc("POST /api/admin/scan", s.handleAdminScan)
+	s.mux.HandleFunc("GET /api/admin/unreadable", s.handleAdminUnreadable)
 }
 
 func (s *Server) withAPIKey(next http.Handler) http.Handler {
@@ -447,7 +448,7 @@ func parseVideoQueryParams(r *http.Request) (windowSec float64, requestedFPS int
 	return windowSec, requestedFPS
 }
 
-func writeMediaErrorIfActive(w http.ResponseWriter, r *http.Request, assetID, relPath string, err error) bool {
+func (s *Server) writeMediaErrorIfActive(w http.ResponseWriter, r *http.Request, asset *store.Asset, sourcePath string, err error) bool {
 	if err == nil {
 		return false
 	}
@@ -455,7 +456,12 @@ func writeMediaErrorIfActive(w http.ResponseWriter, r *http.Request, assetID, re
 		return true
 	}
 	if errors.Is(err, preview.ErrMediaUnreadable) {
-		log.Printf("photo-api: unreadable asset %s (%s): %v", assetID, relPath, err)
+		if !errors.Is(err, preview.ErrNegativeCached) {
+			log.Printf("photo-api: unreadable asset %s (%s): %v", asset.ID, asset.RelPath, err)
+			if _, isDemo := s.demoByID[asset.ID]; !isDemo && s.scanner != nil {
+				s.scanner.RecordRuntimeFailure(asset.RelPath, sourcePath, err)
+			}
+		}
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": err.Error()})
 		return true
 	}
@@ -478,20 +484,20 @@ func (s *Server) handleAssetWarm(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(asset.MediaType, "VIDEO") {
 		windowSec, requestedFPS := parseVideoQueryParams(r)
 		videoPreview, err := s.cache.GetOrGenerateVideoPreview(r.Context(), asset.ID, asset.Mtime, sourcePath, windowSec, requestedFPS)
-		if writeMediaErrorIfActive(w, r, asset.ID, asset.RelPath, err) {
+		if s.writeMediaErrorIfActive(w, r, asset, sourcePath, err) {
 			return
 		}
 		resp["type"] = "VIDEO"
 		resp["windowSeconds"] = videoPreview.WindowSec
 		resp["fps"] = videoPreview.FPS
 	} else {
-		if _, err := s.cache.GetOrGenerate(r.Context(), asset.ID, sourcePath, asset.Orientation); writeMediaErrorIfActive(w, r, asset.ID, asset.RelPath, err) {
+		if _, err := s.cache.GetOrGenerate(r.Context(), asset.ID, sourcePath, asset.Orientation); s.writeMediaErrorIfActive(w, r, asset, sourcePath, err) {
 			return
 		}
 		resp["type"] = "IMAGE"
 	}
 
-	if _, err := s.cache.GetOrGenerateBackdrop(r.Context(), asset.ID, sourcePath, asset.Orientation); writeMediaErrorIfActive(w, r, asset.ID, asset.RelPath, err) {
+	if _, err := s.cache.GetOrGenerateBackdrop(r.Context(), asset.ID, sourcePath, asset.Orientation); s.writeMediaErrorIfActive(w, r, asset, sourcePath, err) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -517,7 +523,7 @@ func (s *Server) handleAssetStream(w http.ResponseWriter, r *http.Request) {
 
 	sourcePath := s.resolveAssetSourcePath(asset)
 	videoPreview, err := s.cache.GetOrGenerateVideoPreview(r.Context(), asset.ID, asset.Mtime, sourcePath, windowSec, requestedFPS)
-	if writeMediaErrorIfActive(w, r, asset.ID, asset.RelPath, err) {
+	if s.writeMediaErrorIfActive(w, r, asset, sourcePath, err) {
 		return
 	}
 
@@ -557,7 +563,7 @@ func (s *Server) serveAssetRendition(
 
 	sourcePath := s.resolveAssetSourcePath(asset)
 	res, err := generate(r.Context(), asset.ID, sourcePath, asset.Orientation)
-	if writeMediaErrorIfActive(w, r, asset.ID, asset.RelPath, err) {
+	if s.writeMediaErrorIfActive(w, r, asset, sourcePath, err) {
 		return
 	}
 
@@ -582,6 +588,19 @@ func (s *Server) handleAdminScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)
+}
+
+func (s *Server) handleAdminUnreadable(w http.ResponseWriter, _ *http.Request) {
+	if s.scanner == nil {
+		writeJSON(w, http.StatusOK, scanner.UnreadableReport{
+			PermissionDeniedFolders: []scanner.FolderCount{},
+			CorruptFolders:          []scanner.FolderCount{},
+			PermissionDenied:        []scanner.UnreadableEntry{},
+			Corrupt:                 []scanner.UnreadableEntry{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.scanner.UnreadableReport())
 }
 
 func parseOptionalTime(s string) (*time.Time, error) {

@@ -33,6 +33,18 @@ Open `http://<nas-ip>:8036` in any browser (or point `client/config.conf` on the
   3. **Task Settings > Run command**: `bash /volume1/docker/photoframe/update-nas.sh` → click **OK**.
   4. Anytime you want to pull the latest code and rebuild without SSH, select `Update Photoframe` and click **Run** (check progress via **Action > View Result**).
 
+## Library Permissions & Unreadable File Reports
+
+`photo-api` mounts `/photos:ro` (read-only) and automatically skips any permission-blocked or corrupt files so the slideshow never freezes. Live status lists are kept in `/docker/photoframe/data/` (viewable anytime in **DSM File Station** or via the **🩺 Library Health** phone shortcut):
+
+- `data/permission-denied.txt` — files/folders blocked by NAS permissions (clears automatically once fixed).
+- `data/corrupt-media.txt` — readable files that failed `ffprobe` or image/video decoding.
+
+To remediate existing `permission denied` files and prevent future uploads from losing read access:
+1. **Enable folder ACL inheritance once in File Station**: Right-click your photo folder (e.g. `/photo`) → **Properties > Permission** → verify `administrators` (or your `PUID` user) has **Read** permission, check **Apply to this folder, sub-folders and files**, and click **Save**.
+2. **Automatic & scheduled self-healing (no SSH)**: `update-nas.sh` automatically repairs paths listed in `data/permission-denied.txt`. For hands-off daily cleanup of future USB/macOS `0600` uploads, add a scheduled task in **Control Panel > Task Scheduler** (`User: root`, daily at `03:00`) running:
+   `bash /volume1/docker/photoframe/fix-photo-permissions.sh` (pass `--all` for a full-library sweep).
+
 <details>
 <summary>CLI / SSH Setup & Common Commands</summary>
 

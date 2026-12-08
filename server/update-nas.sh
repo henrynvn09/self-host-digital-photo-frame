@@ -68,10 +68,10 @@ if [[ -f "${STACK_DIR}/.env" ]]; then
 	PUID_VAL="$(grep -E '^PUID=' "${STACK_DIR}/.env" | tail -n1 | cut -d= -f2 | tr -d '[:space:]"'\''' || true)"
 	PGID_VAL="$(grep -E '^PGID=' "${STACK_DIR}/.env" | tail -n1 | cut -d= -f2 | tr -d '[:space:]"'\''' || true)"
 	if [[ "${PUID_VAL:-}" =~ ^[0-9]+$ && "${PGID_VAL:-}" =~ ^[0-9]+$ ]]; then
-		chown -R "${PUID_VAL}:${PGID_VAL}" "${STACK_DIR}/magicmirror/config" "${STACK_DIR}/scripts" "${STACK_DIR}/update-nas.sh" "${REPO_DIR}" 2>/dev/null || true
+		chown -R "${PUID_VAL}:${PGID_VAL}" "${STACK_DIR}/magicmirror/config" "${STACK_DIR}/scripts" "${STACK_DIR}/update-nas.sh" "${STACK_DIR}/fix-photo-permissions.sh" "${REPO_DIR}" 2>/dev/null || true
 	fi
 fi
-chmod +x "${STACK_DIR}"/scripts/*.sh "${STACK_DIR}"/scripts/*/*.sh "${STACK_DIR}/update-nas.sh" 2>/dev/null || true
+chmod +x "${STACK_DIR}"/scripts/*.sh "${STACK_DIR}"/scripts/*/*.sh "${STACK_DIR}/update-nas.sh" "${STACK_DIR}/fix-photo-permissions.sh" 2>/dev/null || true
 
 # Only rebuild images whose build inputs actually changed (or if the image doesn't exist yet).
 SERVICES_TO_BUILD=()
@@ -105,4 +105,15 @@ docker compose -p "${PROJECT_NAME}" up -d --remove-orphans
 
 echo "-> Current container status:"
 docker compose -p "${PROJECT_NAME}" ps
+
+# Self-heal any flagged permission-denied media paths recorded by photo-api.
+if [[ -f "${STACK_DIR}/fix-photo-permissions.sh" ]]; then
+	DATA_DIR_VAL="$(grep -E '^DATA_PATH=' "${STACK_DIR}/.env" 2>/dev/null | tail -n1 | cut -d= -f2- | sed -E "s/^[[:space:]]*[\"']?//; s/[\"']?[[:space:]]*$//" || true)"
+	DATA_DIR_VAL="${DATA_DIR_VAL:-/volume1/docker/photoframe/data}"
+	if [[ -f "${DATA_DIR_VAL}/permission-denied.txt" ]] && grep -qvE '^[[:space:]]*(#|$)' "${DATA_DIR_VAL}/permission-denied.txt"; then
+		echo "-> Repairing flagged paths in ${DATA_DIR_VAL}/permission-denied.txt..."
+		bash "${STACK_DIR}/fix-photo-permissions.sh" || echo "WARN: fix-photo-permissions.sh reported an error" >&2
+	fi
+fi
+
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Update complete!"
