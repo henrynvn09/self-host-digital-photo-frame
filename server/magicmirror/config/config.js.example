@@ -73,6 +73,7 @@ let config = {
 						url: resolveGoogleCalendarUrl("https://calendar.google.com/calendar/u/0?cid=YOUR_GOOGLE_CALENDAR_CID_OR_ICS_URL"),
 					},
 				],
+				maximumNumberOfDays: 30,
 				dateFormat: "DD/MM",
 				fullDayEventDateFormat: "DD/MM",
 				displaySymbol: false,
