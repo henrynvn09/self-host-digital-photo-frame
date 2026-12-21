@@ -9,12 +9,14 @@ import (
 	"image"
 	"image/jpeg"
 	_ "image/png"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -209,7 +211,7 @@ func NewCache(dataDir string, opts Options) (*Cache, error) {
 		opts.JPEGQuality = 88
 	}
 	if opts.MaxMB <= 0 {
-		opts.MaxMB = 1024
+		opts.MaxMB = 512
 	}
 	if opts.FrameWidth <= 0 {
 		opts.FrameWidth = 1440
@@ -219,7 +221,7 @@ func NewCache(dataDir string, opts Options) (*Cache, error) {
 	}
 	maxConcurrent := opts.MaxConcurrentDecodes
 	if maxConcurrent <= 0 {
-		maxConcurrent = 2
+		maxConcurrent = 1
 	}
 	if opts.VideoMaxWidth <= 0 {
 		opts.VideoMaxWidth = 1920
@@ -329,7 +331,7 @@ func (c *Cache) GetOrGenerateBackdrop(ctx context.Context, assetID, sourcePath s
 		cacheKey:   BackdropKind.CacheKey(assetID),
 		targetPath: c.backdropCachePath(assetID),
 	}, func(genCtx context.Context) ([]byte, error) {
-		return c.generateBackdropBytes(genCtx, sourcePath, orientation)
+		return c.generateBackdropBytes(genCtx, assetID, sourcePath, orientation)
 	})
 }
 
@@ -575,10 +577,34 @@ const (
 	backdropQuality = 80
 )
 
-func (c *Cache) generateBackdropBytes(ctx context.Context, sourcePath string, orientation int) ([]byte, error) {
-	img, err := c.decodeOrientedImage(ctx, sourcePath, orientation)
-	if err != nil {
-		return nil, err
+func (c *Cache) generateBackdropBytes(ctx context.Context, assetID, sourcePath string, orientation int) ([]byte, error) {
+	var img image.Image
+	// Reuse already-oriented, downscaled Preview JPEG from cache when available (e.g. during /warm),
+	// avoiding a second 24-48MP full-resolution decode from disk.
+	if !c.prebakeBlur && assetID != "" {
+		if prevRes, ok := c.lookupCached(cacheTarget{
+			assetID:    assetID,
+			sourcePath: sourcePath,
+			cacheKey:   PreviewKind.CacheKey(assetID),
+			targetPath: c.cachePath(assetID),
+		}); ok {
+			raw := prevRes.Data
+			if len(raw) == 0 && prevRes.Path != "" {
+				raw, _ = os.ReadFile(prevRes.Path)
+			}
+			if len(raw) > 0 {
+				if decoded, _, decErr := image.Decode(bytes.NewReader(raw)); decErr == nil {
+					img = decoded
+				}
+			}
+		}
+	}
+	if img == nil {
+		var err error
+		img, err = c.decodeOrientedImage(ctx, sourcePath, orientation)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	dstW, dstH := backdropDimensions(c.frameWidth, c.frameHeight, backdropMaxEdge)
@@ -602,15 +628,56 @@ func (c *Cache) writeToDisk(targetPath string, data []byte) error {
 	return os.Rename(tmpPath, targetPath)
 }
 
+// IsTransientResourceError reports whether err was caused by temporary memory exhaustion (ENOMEM),
+// cgroup OOM SIGKILL/SIGTERM on a child converter, or request cancellation/timeout rather than corrupt media.
+func IsTransientResourceError(ctxErr, err error, stderr string) bool {
+	if ctxErr != nil {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ENOMEM) {
+		return true
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ProcessState != nil {
+		if ws, ok := exitErr.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			sig := ws.Signal()
+			if sig == syscall.SIGKILL || sig == syscall.SIGTERM {
+				return true
+			}
+		}
+	}
+	lowerMsg := strings.ToLower(err.Error() + " " + stderr)
+	return strings.Contains(lowerMsg, "cannot allocate memory") ||
+		strings.Contains(lowerMsg, "out of memory") ||
+		strings.Contains(lowerMsg, "signal: killed")
+}
+
+func wrapMediaDecodeError(ctxErr error, op, path string, err error, stderr string) error {
+	trimmed := strings.TrimSpace(stderr)
+	if IsTransientResourceError(ctxErr, err, trimmed) {
+		if trimmed != "" {
+			return fmt.Errorf("transient resource error (%s %s): %w (%s)", op, path, err, trimmed)
+		}
+		return fmt.Errorf("transient resource error (%s %s): %w", op, path, err)
+	}
+	if trimmed != "" {
+		return fmt.Errorf("%w: %s %s: %w (%s)", ErrMediaUnreadable, op, path, err, trimmed)
+	}
+	return fmt.Errorf("%w: %s %s: %w", ErrMediaUnreadable, op, path, err)
+}
+
 func decodeStandardImage(path string) (image.Image, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open %s: %w", ErrMediaUnreadable, path, err)
+		return nil, wrapMediaDecodeError(nil, "open", path, err, "")
 	}
 	defer f.Close()
 	img, _, err := image.Decode(f)
 	if err != nil {
-		return nil, fmt.Errorf("%w: decode %s: %w", ErrMediaUnreadable, path, err)
+		return nil, wrapMediaDecodeError(nil, "decode", path, err, "")
 	}
 	return img, nil
 }
@@ -620,17 +687,24 @@ func decodeImage(ctx context.Context, path string) (image.Image, error) {
 	if ext == ".heic" || ext == ".heif" {
 		return decodeHEIC(ctx, path)
 	}
-	return decodeStandardImage(path)
+	img, err := decodeStandardImage(path)
+	if err == nil {
+		return img, nil
+	}
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) || !errors.Is(err, ErrMediaUnreadable) {
+		return nil, err
+	}
+	// Fallback for misnamed HEIC/TIFF/MPO/AVIF containers saved with a .jpg/.jpeg/.png/.webp extension (e.g. DSCF*.jpeg).
+	if heicImg, heicErr := decodeWithHEIFConvert(ctx, path); heicErr == nil {
+		return heicImg, nil
+	}
+	if ffImg, ffErr := decodeVideoFrame(ctx, path); ffErr == nil {
+		return ffImg, nil
+	}
+	return nil, err
 }
 
-func decodeHEIC(ctx context.Context, path string) (image.Image, error) {
-	// Check read permission upfront so EACCES fails immediately with fs.ErrPermission preserved.
-	probeFile, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("%w: open %s: %w", ErrMediaUnreadable, path, err)
-	}
-	_ = probeFile.Close()
-
+func decodeWithHEIFConvert(ctx context.Context, path string) (image.Image, error) {
 	tmpFile, err := os.CreateTemp("", "heif-*.jpg")
 	if err != nil {
 		return nil, err
@@ -640,15 +714,9 @@ func decodeHEIC(ctx context.Context, path string) (image.Image, error) {
 	defer os.Remove(tmpPath)
 
 	cmd := exec.CommandContext(ctx, "heif-convert", "-q", "92", path, tmpPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		// Recover misnamed JPEGs/PNGs/WebPs saved with a .HEIC extension, then try ffmpeg before giving up.
-		if img, stdErr := decodeStandardImage(path); stdErr == nil {
-			return img, nil
-		}
-		if img, ffErr := decodeVideoFrame(ctx, path); ffErr == nil {
-			return img, nil
-		}
-		return nil, fmt.Errorf("%w: heif-convert %s: %w (%s)", ErrMediaUnreadable, path, err, strings.TrimSpace(string(out)))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, wrapMediaDecodeError(ctx.Err(), "heif-convert", path, err, string(out))
 	}
 
 	f, err := os.Open(tmpPath)
@@ -658,9 +726,34 @@ func decodeHEIC(ctx context.Context, path string) (image.Image, error) {
 	defer f.Close()
 	img, _, err := image.Decode(f)
 	if err != nil {
-		return nil, fmt.Errorf("%w: decode converted heic %s: %w", ErrMediaUnreadable, path, err)
+		return nil, wrapMediaDecodeError(ctx.Err(), "decode converted heic", path, err, "")
 	}
 	return img, nil
+}
+
+func decodeHEIC(ctx context.Context, path string) (image.Image, error) {
+	// Check read permission upfront so EACCES fails immediately with fs.ErrPermission preserved.
+	probeFile, err := os.Open(path)
+	if err != nil {
+		return nil, wrapMediaDecodeError(nil, "open", path, err, "")
+	}
+	_ = probeFile.Close()
+
+	img, err := decodeWithHEIFConvert(ctx, path)
+	if err == nil {
+		return img, nil
+	}
+	if !errors.Is(err, ErrMediaUnreadable) {
+		return nil, err
+	}
+	// Recover misnamed JPEGs/PNGs/WebPs saved with a .HEIC extension, then try ffmpeg before giving up.
+	if stdImg, stdErr := decodeStandardImage(path); stdErr == nil {
+		return stdImg, nil
+	}
+	if ffImg, ffErr := decodeVideoFrame(ctx, path); ffErr == nil {
+		return ffImg, nil
+	}
+	return nil, err
 }
 
 func fitWithin(src image.Image, maxW, maxH int) image.Image {

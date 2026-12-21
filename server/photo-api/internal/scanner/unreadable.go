@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"photo-api/internal/preview"
+	"photo-api/internal/store"
 )
 
 const (
@@ -132,6 +136,10 @@ func (s *Scanner) RecordRuntimeFailure(relPath, fullPath string, err error) {
 	if s == nil || relPath == "" || fullPath == "" || err == nil {
 		return
 	}
+	// Never classify transient memory exhaustion, cgroup OOM kills, or canceled contexts as corrupt media.
+	if preview.IsTransientResourceError(nil, err, "") {
+		return
+	}
 	relSlash := filepath.ToSlash(relPath)
 
 	info, statErr := os.Stat(fullPath)
@@ -153,6 +161,15 @@ func (s *Scanner) RecordRuntimeFailure(relPath, fullPath string, err error) {
 		entry.mtime = info.ModTime().Unix()
 		entry.size = info.Size()
 		entry.hasStat = true
+	}
+
+	if reason == ReasonCorrupt && entry.hasStat && s.store != nil {
+		_ = s.store.UpsertCorruptFile(context.Background(), store.CorruptFile{
+			RelPath: relSlash,
+			Mtime:   entry.mtime,
+			Size:    entry.size,
+			Detail:  entry.Detail,
+		})
 	}
 
 	s.unreadableMu.Lock()

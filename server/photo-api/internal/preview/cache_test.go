@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -205,5 +206,54 @@ func TestHEICMisnamedJPEGFallbackAndNegativeCacheFormatting(t *testing.T) {
 		if !errors.Is(permErr, fs.ErrPermission) {
 			t.Fatalf("expected fs.ErrPermission on locked .HEIC, got %v", permErr)
 		}
+	}
+}
+
+func TestBackdropReusesCachedPreviewMisnamedJPEGFallbackAndTransientOOM(t *testing.T) {
+	dataDir := t.TempDir()
+	photosDir := t.TempDir()
+	ctx := context.Background()
+
+	cache, err := preview.NewCache(dataDir, preview.Options{Mode: "memory", MaxMB: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Backdrop reuses already-cached Preview JPEG in RAM without re-decoding source file on disk.
+	srcPath := createTestJPEG(t, photosDir, "DSCF0961.JPG", 1200, 800)
+	if _, err := cache.GetOrGenerate(ctx, "reuse-1", srcPath, 1); err != nil {
+		t.Fatalf("GetOrGenerate preview failed: %v", err)
+	}
+	if err := os.Remove(srcPath); err != nil {
+		t.Fatal(err)
+	}
+	backRes, err := cache.GetOrGenerateBackdrop(ctx, "reuse-1", srcPath, 1)
+	if err != nil || len(backRes.Data) == 0 {
+		t.Fatalf("expected GetOrGenerateBackdrop to reuse cached Preview after source removal, got err=%v len=%d", err, len(backRes.Data))
+	}
+
+	// 2. Misnamed container saved with .jpeg extension (e.g. BMP/TIFF/HEIC named DSCF0836.jpeg where Go stdlib returns "image: unknown format")
+	// decodes via ffmpeg/heif-convert fallback when ffmpeg is installed.
+	if _, lookErr := exec.LookPath("ffmpeg"); lookErr == nil {
+		misnamedJPEG := filepath.Join(photosDir, "DSCF0836.jpeg")
+		cmd := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=navy:s=320x240", "-frames:v", "1", "-f", "image2", "-vcodec", "bmp", misnamedJPEG)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("create BMP-in-.jpeg fixture: %v (%s)", err, string(out))
+		}
+		misRes, err := cache.GetOrGenerate(ctx, "misnamed-jpeg-1", misnamedJPEG, 1)
+		if err != nil || len(misRes.Data) == 0 {
+			t.Fatalf("expected BMP container named DSCF0836.jpeg to decode via fallback, got err=%v", err)
+		}
+	}
+
+	// 3. Transient ENOMEM / SIGKILL errors are recognized and NOT classified as corrupt media.
+	if !preview.IsTransientResourceError(nil, errors.New("read /photos/DSCF0961.JPG: cannot allocate memory"), "") {
+		t.Fatalf("expected cannot allocate memory to be classified as transient")
+	}
+	if !preview.IsTransientResourceError(nil, errors.New("signal: killed"), "") {
+		t.Fatalf("expected signal: killed to be classified as transient")
+	}
+	if preview.IsTransientResourceError(nil, errors.New("image: unknown format"), "") {
+		t.Fatalf("expected image: unknown format NOT to be classified as transient")
 	}
 }

@@ -336,4 +336,35 @@ func TestPermissionDeniedAndRuntimeCorruptTracking(t *testing.T) {
 	if !strings.Contains(string(permTxtAfter), "# Total: 0") {
 		t.Fatalf("expected permission-denied.txt to clear to Total: 0, got:\n%s", string(permTxtAfter))
 	}
+
+	// 4. Transient OOM / SIGKILL errors must NOT mark healthy files as corrupt,
+	// while genuinely corrupt files & excluded video probes persist across Scanner restarts in SQLite.
+	sc.RecordRuntimeFailure(okRel, okFull, errors.New("read /photos/Family/ok_20250101.jpg: cannot allocate memory"))
+	sc.RecordRuntimeFailure(okRel, okFull, errors.New("ffmpeg transcode /photos/Family/vid.mp4: signal: killed"))
+	if rep := sc.UnreadableReport(); rep.CorruptCount != 1 {
+		t.Fatalf("expected transient OOM/SIGKILL errors not to add corrupt entries, got CorruptCount=%d (%+v)", rep.CorruptCount, rep.Corrupt)
+	}
+
+	if err := st.UpsertVideoProbes(ctx, []store.VideoProbe{{
+		RelPath:     "Family/live_20250101.mov",
+		Mtime:       1700000000,
+		Size:        4096,
+		DurationSec: 2.1,
+	}}); err != nil {
+		t.Fatalf("UpsertVideoProbes: %v", err)
+	}
+	probes, err := st.ListVideoProbes(ctx)
+	if err != nil || probes["Family/live_20250101.mov"].DurationSec != 2.1 {
+		t.Fatalf("expected persisted video probe 2.1s, got err=%v probes=%+v", err, probes)
+	}
+
+	// Fresh Scanner (simulating container restart) still remembers runtimeCorruptRel from SQLite without re-adding it!
+	scRestarted := New(libDir, "", nil, st, nil, Options{DataDir: dataDir})
+	stats4, err := scRestarted.Scan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats4.Added != 0 || stats4.Corrupt != 1 {
+		t.Fatalf("restarted scan stats = %+v, want Added=0 Corrupt=1 (persisted in SQLite)", stats4)
+	}
 }

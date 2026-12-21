@@ -53,10 +53,18 @@ else
 	exit 1
 fi
 
-# Upgrade legacy 30 fps defaults in preserved .env / config.js to 50 fps automatically.
+# Upgrade legacy 30 fps defaults and OOM-prone 1024MB/2-worker cache defaults in preserved .env / config.js automatically.
 if [[ -f "${STACK_DIR}/.env" ]] && grep -qE '^VIDEO_FPS=30[[:space:]]*$' "${STACK_DIR}/.env"; then
 	sed -i.bak 's/^VIDEO_FPS=30[[:space:]]*$/VIDEO_FPS=50/' "${STACK_DIR}/.env" && rm -f "${STACK_DIR}/.env.bak"
 	echo "-> Upgraded VIDEO_FPS=30 -> VIDEO_FPS=50 in .env"
+fi
+if [[ -f "${STACK_DIR}/.env" ]] && grep -qE '^CACHE_MAX_MB=1024[[:space:]]*$' "${STACK_DIR}/.env"; then
+	sed -i.bak 's/^CACHE_MAX_MB=1024[[:space:]]*$/CACHE_MAX_MB=512/' "${STACK_DIR}/.env" && rm -f "${STACK_DIR}/.env.bak"
+	echo "-> Tuned CACHE_MAX_MB=1024 -> CACHE_MAX_MB=512 in .env (prevents 2GB cgroup OOM restarts)"
+fi
+if [[ -f "${STACK_DIR}/.env" ]] && grep -qE '^MAX_CONCURRENT_DECODES=2[[:space:]]*$' "${STACK_DIR}/.env"; then
+	sed -i.bak 's/^MAX_CONCURRENT_DECODES=2[[:space:]]*$/MAX_CONCURRENT_DECODES=1/' "${STACK_DIR}/.env" && rm -f "${STACK_DIR}/.env.bak"
+	echo "-> Tuned MAX_CONCURRENT_DECODES=2 -> MAX_CONCURRENT_DECODES=1 in .env"
 fi
 if [[ -f "${STACK_DIR}/magicmirror/config/config.js" ]] && grep -qE 'videoFps:[[:space:]]*30([[:space:]]*,|$)' "${STACK_DIR}/magicmirror/config/config.js"; then
 	sed -i.bak -E 's/(videoFps:[[:space:]]*)30([[:space:]]*,|$)/\150\2/' "${STACK_DIR}/magicmirror/config/config.js" && rm -f "${STACK_DIR}/magicmirror/config/config.js.bak"

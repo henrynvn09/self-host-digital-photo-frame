@@ -159,6 +159,24 @@ CREATE INDEX IF NOT EXISTS idx_assets_rel_path ON assets(rel_path);
 			return fmt.Errorf("bump user_version to 1: %w", err)
 		}
 	}
+
+	const probeDDL = `
+CREATE TABLE IF NOT EXISTS video_probes (
+	rel_path TEXT PRIMARY KEY,
+	mtime INTEGER NOT NULL,
+	size INTEGER NOT NULL,
+	duration_sec REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS corrupt_files (
+	rel_path TEXT PRIMARY KEY,
+	mtime INTEGER NOT NULL,
+	size INTEGER NOT NULL,
+	detail TEXT NOT NULL
+);
+`
+	if _, err := s.db.Exec(probeDDL); err != nil {
+		return fmt.Errorf("migrate video_probes/corrupt_files schema: %w", err)
+	}
 	return nil
 }
 
@@ -199,6 +217,138 @@ func (s *Store) ListPathMeta(ctx context.Context) (map[string]PathMeta, error) {
 		out[relPath] = pm
 	}
 	return out, rows.Err()
+}
+
+type VideoProbe struct {
+	RelPath     string
+	Mtime       int64
+	Size        int64
+	DurationSec float64
+}
+
+type CorruptFile struct {
+	RelPath string
+	Mtime   int64
+	Size    int64
+	Detail  string
+}
+
+func (s *Store) ListVideoProbes(ctx context.Context) (map[string]VideoProbe, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT rel_path, mtime, size, duration_sec FROM video_probes`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]VideoProbe)
+	for rows.Next() {
+		var vp VideoProbe
+		if err := rows.Scan(&vp.RelPath, &vp.Mtime, &vp.Size, &vp.DurationSec); err != nil {
+			return nil, err
+		}
+		out[vp.RelPath] = vp
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertVideoProbes(ctx context.Context, probes []VideoProbe) error {
+	if len(probes) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.PrepareContext(ctx, `
+INSERT INTO video_probes (rel_path, mtime, size, duration_sec)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(rel_path) DO UPDATE SET
+	mtime = excluded.mtime,
+	size = excluded.size,
+	duration_sec = excluded.duration_sec
+`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, vp := range probes {
+		if _, err := stmt.ExecContext(ctx, vp.RelPath, vp.Mtime, vp.Size, vp.DurationSec); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) DeleteVideoProbes(ctx context.Context, relPaths []string) error {
+	return s.deleteByKeyBatch(ctx, "video_probes", relPaths)
+}
+
+func (s *Store) ListCorruptFiles(ctx context.Context) (map[string]CorruptFile, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT rel_path, mtime, size, detail FROM corrupt_files`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]CorruptFile)
+	for rows.Next() {
+		var cf CorruptFile
+		if err := rows.Scan(&cf.RelPath, &cf.Mtime, &cf.Size, &cf.Detail); err != nil {
+			return nil, err
+		}
+		out[cf.RelPath] = cf
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertCorruptFile(ctx context.Context, cf CorruptFile) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO corrupt_files (rel_path, mtime, size, detail)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(rel_path) DO UPDATE SET
+	mtime = excluded.mtime,
+	size = excluded.size,
+	detail = excluded.detail
+`, cf.RelPath, cf.Mtime, cf.Size, cf.Detail)
+	return err
+}
+
+func (s *Store) DeleteCorruptFiles(ctx context.Context, relPaths []string) error {
+	return s.deleteByKeyBatch(ctx, "corrupt_files", relPaths)
+}
+
+func (s *Store) deleteByKeyBatch(ctx context.Context, table string, relPaths []string) error {
+	if len(relPaths) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	const batchSize = 500
+	for i := 0; i < len(relPaths); i += batchSize {
+		end := i + batchSize
+		if end > len(relPaths) {
+			end = len(relPaths)
+		}
+		chunk := relPaths[i:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for j, p := range chunk {
+			placeholders[j] = "?"
+			args[j] = p
+		}
+		q := fmt.Sprintf(`DELETE FROM %s WHERE rel_path IN (%s)`, table, strings.Join(placeholders, ","))
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func normalizeStoredMediaType(mt string) string {

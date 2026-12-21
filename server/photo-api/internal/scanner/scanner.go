@@ -173,6 +173,8 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 	if err != nil {
 		return stats, fmt.Errorf("list existing assets: %w", err)
 	}
+	persistedProbes, _ := s.store.ListVideoProbes(ctx)
+	persistedCorrupt, _ := s.store.ListCorruptFiles(ctx)
 
 	s.unreadableMu.Lock()
 	prevUnreadable := make(map[string]UnreadableEntry, len(s.unreadable))
@@ -341,17 +343,29 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 	}
 
 	nextProbed := make(map[string]probedVideoDuration)
+	var probesToPersist []store.VideoProbe
+	var corruptToPersist []store.CorruptFile
+	seenCandidates := make(map[string]scanCandidate, len(candidates))
 
 	for _, c := range candidates {
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
 		}
+		seenCandidates[c.relSlash] = c
 
 		// Verify read permission in Go upfront so EACCES on photos or videos is caught in microseconds
 		// without indexing unplayable assets or spawning failing ffprobe subprocesses.
 		f, openErr := os.Open(c.fullPath)
 		if openErr != nil {
 			if errors.Is(openErr, fs.ErrNotExist) {
+				continue
+			}
+			if preview.IsTransientResourceError(ctx.Err(), openErr, "") {
+				slog.Warn("transient open failure during scan; preserving existing entry", "path", c.relSlash, "error", openErr)
+				stats.Errors++
+				if _, ok := existing[c.relSlash]; ok {
+					seen[c.relSlash] = true
+				}
 				continue
 			}
 			reason := ReasonCorrupt
@@ -372,13 +386,24 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 		}
 		_ = f.Close()
 
-		// Skip and prune unchanged files already known to be corrupt from a previous scan or runtime decode.
+		// Skip and prune unchanged files already known to be corrupt from runtime decode, previous scan, or SQLite.
 		if known, ok := runtimeSnap[c.relSlash]; ok && known.Reason == ReasonCorrupt && known.hasStat && known.mtime == c.mtime && known.size == c.size {
 			recordUnreadable(known)
 			continue
 		}
 		if known, ok := prevUnreadable[c.relSlash]; ok && known.Reason == ReasonCorrupt && known.hasStat && known.mtime == c.mtime && known.size == c.size {
 			recordUnreadable(known)
+			continue
+		}
+		if dbBad, ok := persistedCorrupt[c.relSlash]; ok && dbBad.Mtime == c.mtime && dbBad.Size == c.size {
+			recordUnreadable(UnreadableEntry{
+				RelPath: c.relSlash,
+				Reason:  ReasonCorrupt,
+				Detail:  dbBad.Detail,
+				mtime:   c.mtime,
+				size:    c.size,
+				hasStat: true,
+			})
 			continue
 		}
 
@@ -401,7 +426,15 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 					durationSec: prev.DurationSec,
 				}
 				if s.shouldExcludeVideo(prev.DurationSec, hasSiblingImage) {
-					// Leave unseen so the newly excluded video is pruned from SQLite and evicted from cache below.
+					// Persist excluded duration so restarts never need to re-ffprobe this clip.
+					if dbProbe, ok := persistedProbes[c.relSlash]; !ok || dbProbe.Mtime != c.mtime || dbProbe.Size != c.size {
+						probesToPersist = append(probesToPersist, store.VideoProbe{
+							RelPath:     c.relSlash,
+							Mtime:       c.mtime,
+							Size:        c.size,
+							DurationSec: prev.DurationSec,
+						})
+					}
 					continue
 				}
 				seen[c.relSlash] = true
@@ -416,10 +449,28 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 						continue
 					}
 				}
+				if dbProbe, ok := persistedProbes[c.relSlash]; ok && dbProbe.Mtime == c.mtime && dbProbe.Size == c.size {
+					if s.shouldExcludeVideo(dbProbe.DurationSec, hasSiblingImage) {
+						nextProbed[c.relSlash] = probedVideoDuration{
+							mtime:       c.mtime,
+							size:        c.size,
+							durationSec: dbProbe.DurationSec,
+						}
+						continue
+					}
+				}
 			}
 
 			meta, probeErr := probeVideo(ctx, c.fullPath)
 			if probeErr != nil {
+				if preview.IsTransientResourceError(ctx.Err(), probeErr, "") {
+					slog.Warn("transient ffprobe failure during scan; preserving existing entry", "path", c.relSlash, "error", probeErr)
+					stats.Errors++
+					if inExisting {
+						seen[c.relSlash] = true
+					}
+					continue
+				}
 				recordUnreadable(UnreadableEntry{
 					RelPath: c.relSlash,
 					Reason:  ReasonCorrupt,
@@ -427,6 +478,12 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 					mtime:   c.mtime,
 					size:    c.size,
 					hasStat: true,
+				})
+				corruptToPersist = append(corruptToPersist, store.CorruptFile{
+					RelPath: c.relSlash,
+					Mtime:   c.mtime,
+					Size:    c.size,
+					Detail:  probeErr.Error(),
 				})
 				continue
 			}
@@ -436,6 +493,12 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 				size:        c.size,
 				durationSec: meta.durationSec,
 			}
+			probesToPersist = append(probesToPersist, store.VideoProbe{
+				RelPath:     c.relSlash,
+				Mtime:       c.mtime,
+				Size:        c.size,
+				DurationSec: meta.durationSec,
+			})
 			if s.shouldExcludeVideo(meta.durationSec, hasSiblingImage) {
 				continue
 			}
@@ -460,6 +523,33 @@ func (s *Scanner) Scan(ctx context.Context) (Stats, error) {
 	}
 
 	s.probed = nextProbed
+
+	if len(probesToPersist) > 0 {
+		_ = s.store.UpsertVideoProbes(ctx, probesToPersist)
+	}
+	var staleProbes []string
+	for relPath := range persistedProbes {
+		if _, ok := seenCandidates[relPath]; !ok {
+			staleProbes = append(staleProbes, relPath)
+		}
+	}
+	if len(staleProbes) > 0 {
+		_ = s.store.DeleteVideoProbes(ctx, staleProbes)
+	}
+
+	for _, cf := range corruptToPersist {
+		_ = s.store.UpsertCorruptFile(ctx, cf)
+	}
+	var staleCorrupt []string
+	for relPath, dbBad := range persistedCorrupt {
+		cand, exists := seenCandidates[relPath]
+		if !exists || cand.mtime != dbBad.Mtime || cand.size != dbBad.Size {
+			staleCorrupt = append(staleCorrupt, relPath)
+		}
+	}
+	if len(staleCorrupt) > 0 {
+		_ = s.store.DeleteCorruptFiles(ctx, staleCorrupt)
+	}
 
 	var toDelete []string
 	for relPath, meta := range existing {
@@ -654,10 +744,16 @@ func decodeEXIF(path string) *exif.Exif {
 		return nil
 	}
 	x, err := exif.Decode(f)
-	if err != nil {
-		return nil
+	if err == nil && x != nil {
+		return x
 	}
-	return x
+	// Fallback for misnamed HEIC/HEIF containers saved with a .jpg/.jpeg extension.
+	if _, seekErr := f.Seek(0, io.SeekStart); seekErr == nil {
+		if hx := decodeHEICEXIF(f); hx != nil {
+			return hx
+		}
+	}
+	return nil
 }
 
 const (

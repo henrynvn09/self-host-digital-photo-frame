@@ -68,7 +68,7 @@ func isVideoPath(path string) bool {
 func checkSourceReadable(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("%w: open %s: %w", ErrMediaUnreadable, path, err)
+		return wrapMediaDecodeError(nil, "open", path, err, "")
 	}
 	_ = f.Close()
 	return nil
@@ -87,7 +87,7 @@ func decodeVideoFrame(ctx context.Context, path string) (image.Image, error) {
 		"ffmpeg",
 		"-hide_banner",
 		"-loglevel", "error",
-		"-threads", "2",
+		"-threads", "1",
 		"-i", path,
 		"-frames:v", "1",
 		"-vf", "scale=w='min(2560,iw)':h='min(2560,ih)':force_original_aspect_ratio=decrease",
@@ -98,11 +98,11 @@ func decodeVideoFrame(ctx context.Context, path string) (image.Image, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%w: ffmpeg frame extract %s: %w (%s)", ErrMediaUnreadable, path, err, strings.TrimSpace(stderr.String()))
+		return nil, wrapMediaDecodeError(frameCtx.Err(), "ffmpeg frame extract", path, err, stderr.String())
 	}
 	img, _, err := image.Decode(bytes.NewReader(stdout.Bytes()))
 	if err != nil {
-		return nil, fmt.Errorf("%w: decode extracted video frame %s: %w", ErrMediaUnreadable, path, err)
+		return nil, wrapMediaDecodeError(frameCtx.Err(), "decode extracted video frame", path, err, "")
 	}
 	return img, nil
 }
@@ -231,7 +231,7 @@ func (c *Cache) generateVideoPreviewBytes(ctx context.Context, key videoPreviewK
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%w: ffmpeg transcode %s: %w (%s)", ErrMediaUnreadable, sourcePath, err, strings.TrimSpace(stderr.String()))
+		return nil, wrapMediaDecodeError(transCtx.Err(), "ffmpeg transcode", sourcePath, err, stderr.String())
 	}
 	data := stdout.Bytes()
 	if len(data) == 0 {
