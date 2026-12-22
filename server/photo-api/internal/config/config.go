@@ -20,6 +20,7 @@ type Config struct {
 	MaxHeight                   int
 	JPEGQuality                 int
 	CacheMaxMB                  int64
+	CacheHeadroomMB             int64
 	CacheMode                   string
 	PrebakeBlur                 bool
 	FrameWidth                  int
@@ -48,6 +49,7 @@ func Load() Config {
 		MaxHeight:                   getEnvInt("MAX_HEIGHT", 2560),
 		JPEGQuality:                 getEnvInt("JPEG_QUALITY", 88),
 		CacheMaxMB:                  int64(getEnvInt("CACHE_MAX_MB", 1536)),
+		CacheHeadroomMB:             int64(getEnvInt("CACHE_HEADROOM_MB", 768)),
 		CacheMode:                   strings.ToLower(getEnv("CACHE_MODE", "memory")),
 		PrebakeBlur:                 strings.EqualFold(strings.TrimSpace(os.Getenv("PREBAKE_BLUR")), "true"),
 		FrameWidth:                  getEnvInt("FRAME_WIDTH", 1440),

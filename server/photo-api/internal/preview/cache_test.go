@@ -257,3 +257,77 @@ func TestBackdropReusesCachedPreviewMisnamedJPEGFallbackAndTransientOOM(t *testi
 		t.Fatalf("expected image: unknown format NOT to be classified as transient")
 	}
 }
+
+func TestCgroupMemoryHeadroomClampAndDynamicEviction(t *testing.T) {
+	const mib = int64(1024 * 1024)
+	ctx := context.Background()
+
+	// 1. Startup auto-clamp: misconfigured 3072MB cache inside a 2048MB container auto-clamps to preserve headroom.
+	clamped, err := preview.NewCache(t.TempDir(), preview.Options{
+		Mode:       "memory",
+		MaxMB:      3072,
+		HeadroomMB: 768,
+		MemoryReader: func() preview.MemorySnapshot {
+			return preview.MemorySnapshot{LimitBytes: 2048 * mib, UsedBytes: 100 * mib, HasLimit: true}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clamped.EffectiveMaxBytes() >= 2048*mib {
+		t.Fatalf("expected EffectiveMaxBytes to auto-clamp below 2048MiB container limit, got %d MiB", clamped.EffectiveMaxBytes()/mib)
+	}
+	if clamped.EffectiveMaxBytes() != (2048*mib)-(2048*mib)/3 {
+		t.Fatalf("unexpected clamped EffectiveMaxBytes=%d", clamped.EffectiveMaxBytes())
+	}
+
+	// 2. Inside a 4096MB container, 1536MB cache with 768MB headroom keeps the full 1536MB budget.
+	var simulatedUsed int64 = 500 * mib
+	photosDir := t.TempDir()
+	cache, err := preview.NewCache(t.TempDir(), preview.Options{
+		Mode:       "memory",
+		MaxMB:      1536,
+		HeadroomMB: 768,
+		MemoryReader: func() preview.MemorySnapshot {
+			return preview.MemorySnapshot{LimitBytes: 4096 * mib, UsedBytes: simulatedUsed, HasLimit: true}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache.EffectiveMaxBytes() != 1536*mib {
+		t.Fatalf("expected full 1536MiB budget inside 4096MiB container, got %d MiB", cache.EffectiveMaxBytes()/mib)
+	}
+
+	// Cache asset-1 while memory headroom is plentiful -> served from RAM even after source removal.
+	img1 := createTestJPEG(t, photosDir, "headroom1.jpg", 400, 300)
+	if _, err := cache.GetOrGenerate(ctx, "h-1", img1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(img1); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := cache.GetOrGenerate(ctx, "h-1", img1, 1); err != nil || len(res.Data) == 0 {
+		t.Fatalf("expected h-1 to be cached in RAM while headroom plentiful, got err=%v", err)
+	}
+
+	// 3. Simulate a sudden memory spike leaving only 200MiB (< 768MiB headroom) ->
+	// generating asset-2 must evict asset-1 from RAM and skip pinning asset-2 while still serving valid bytes!
+	simulatedUsed = 3896 * mib
+	img2 := createTestJPEG(t, photosDir, "headroom2.jpg", 400, 300)
+	res2, err := cache.GetOrGenerate(ctx, "h-2", img2, 1)
+	if err != nil || len(res2.Data) == 0 {
+		t.Fatalf("expected h-2 to still serve valid JPEG bytes under memory pressure, got err=%v", err)
+	}
+	// h-1 should have been evicted from RAM (source was removed, so lookup now fails).
+	if _, err := cache.GetOrGenerate(ctx, "h-1", img1, 1); err == nil {
+		t.Fatalf("expected h-1 to be evicted from RAM LRU under memory pressure")
+	}
+	// h-2 should NOT have been pinned into RAM while cgroup stayed under headroom.
+	if err := os.Remove(img2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.GetOrGenerate(ctx, "h-2", img2, 1); err == nil {
+		t.Fatalf("expected h-2 not to be retained in RAM LRU while container headroom remained below threshold")
+	}
+}

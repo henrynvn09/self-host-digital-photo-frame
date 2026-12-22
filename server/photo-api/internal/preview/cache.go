@@ -10,9 +10,11 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ type Options struct {
 	MaxHeight                   int
 	JPEGQuality                 int
 	MaxMB                       int64
+	HeadroomMB                  int64
 	PrebakeBlur                 bool
 	FrameWidth                  int
 	FrameHeight                 int
@@ -38,6 +41,7 @@ type Options struct {
 	VideoMaxHeight              int
 	VideoFPS                    int
 	MaxConcurrentVideoTranscode int
+	MemoryReader                func() MemorySnapshot // optional override for testing
 }
 
 const defaultNegativeCacheTTL = 10 * time.Minute
@@ -160,6 +164,28 @@ func (m *MemoryLRU) Stats() (count int, bytes int64) {
 	return len(m.items), m.curBytes
 }
 
+// EvictBytes removes oldest entries until at least targetBytes have been freed (or the LRU is empty).
+func (m *MemoryLRU) EvictBytes(targetBytes int64) (evictedCount int, evictedBytes int64) {
+	if targetBytes <= 0 {
+		return 0, 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for evictedBytes < targetBytes && m.evictList.Len() > 0 {
+		oldest := m.evictList.Back()
+		if oldest == nil {
+			break
+		}
+		m.evictList.Remove(oldest)
+		oldEntry := oldest.Value.(*lruEntry)
+		delete(m.items, oldEntry.key)
+		m.curBytes -= oldEntry.size
+		evictedBytes += oldEntry.size
+		evictedCount++
+	}
+	return evictedCount, evictedBytes
+}
+
 type Cache struct {
 	mode           string
 	cacheDir       string
@@ -167,6 +193,7 @@ type Cache struct {
 	maxHeight      int
 	jpegQuality    int
 	maxBytes       int64
+	headroomBytes  int64
 	prebakeBlur    bool
 	frameWidth     int
 	frameHeight    int
@@ -174,12 +201,15 @@ type Cache struct {
 	videoMaxHeight int
 	videoFPS       int
 
+	memReader  func() MemorySnapshot
 	memLRU     *MemoryLRU
 	sem        chan struct{}
 	videoSem   chan struct{}
 	previewFPS sync.Map
 	sf         singleflight.Group
 	evictMu    sync.Mutex
+	headroomMu sync.Mutex
+	lastFreeOS time.Time
 	negMu      sync.Mutex
 	negItems   map[string]negCacheEntry
 	negTTL     time.Duration
@@ -213,6 +243,9 @@ func NewCache(dataDir string, opts Options) (*Cache, error) {
 	if opts.MaxMB <= 0 {
 		opts.MaxMB = 1536
 	}
+	if opts.HeadroomMB <= 0 {
+		opts.HeadroomMB = 768
+	}
 	if opts.FrameWidth <= 0 {
 		opts.FrameWidth = 1440
 	}
@@ -240,7 +273,31 @@ func NewCache(dataDir string, opts Options) (*Cache, error) {
 		maxVideoTranscode = 1
 	}
 
+	memReader := opts.MemoryReader
+	if memReader == nil {
+		memReader = readCgroupMemory
+	}
+
 	maxBytes := opts.MaxMB * 1024 * 1024
+	headroomBytes := opts.HeadroomMB * 1024 * 1024
+
+	// Auto-clamp cache size and headroom against the container's cgroup memory limit so the cache
+	// can never be misconfigured larger than the container's safe headroom.
+	if snap := memReader(); snap.HasLimit && snap.LimitBytes > 0 {
+		if maxHeadroom := snap.LimitBytes / 3; headroomBytes > maxHeadroom {
+			headroomBytes = maxHeadroom
+		}
+		if safeMax := snap.LimitBytes - headroomBytes; safeMax > 0 && maxBytes > safeMax {
+			slog.Info("clamping CACHE_MAX_MB to preserve container memory headroom",
+				"configured_mb", maxBytes/(1024*1024),
+				"effective_mb", safeMax/(1024*1024),
+				"cgroup_limit_mb", snap.LimitBytes/(1024*1024),
+				"headroom_mb", headroomBytes/(1024*1024),
+			)
+			maxBytes = safeMax
+		}
+	}
+
 	return &Cache{
 		mode:           mode,
 		cacheDir:       cacheDir,
@@ -248,18 +305,70 @@ func NewCache(dataDir string, opts Options) (*Cache, error) {
 		maxHeight:      opts.MaxHeight,
 		jpegQuality:    opts.JPEGQuality,
 		maxBytes:       maxBytes,
+		headroomBytes:  headroomBytes,
 		prebakeBlur:    opts.PrebakeBlur,
 		frameWidth:     opts.FrameWidth,
 		frameHeight:    opts.FrameHeight,
 		videoMaxWidth:  opts.VideoMaxWidth,
 		videoMaxHeight: opts.VideoMaxHeight,
 		videoFPS:       opts.VideoFPS,
+		memReader:      memReader,
 		memLRU:         NewMemoryLRU(maxBytes),
 		sem:            make(chan struct{}, maxConcurrent),
 		videoSem:       make(chan struct{}, maxVideoTranscode),
 		negItems:       make(map[string]negCacheEntry),
 		negTTL:         defaultNegativeCacheTTL,
 	}, nil
+}
+
+// EffectiveMaxBytes returns the active memory LRU cap (after any cgroup headroom auto-clamping).
+func (c *Cache) EffectiveMaxBytes() int64 {
+	return c.maxBytes
+}
+
+// enforceMemoryHeadroom checks container cgroup memory usage and trims oldest LRU entries
+// (and releases freed pages to the OS) whenever free headroom drops below c.headroomBytes.
+// Returns true if it is safe to retain incomingBytes in the in-memory LRU, or false if the
+// container is still under memory pressure even after trimming.
+func (c *Cache) enforceMemoryHeadroom(incomingBytes int64) bool {
+	if c.headroomBytes <= 0 || c.memReader == nil {
+		return true
+	}
+	snap := c.memReader()
+	if !snap.HasLimit || snap.LimitBytes <= 0 {
+		return true
+	}
+
+	available := snap.LimitBytes - snap.UsedBytes - incomingBytes
+	if available >= c.headroomBytes {
+		return true
+	}
+
+	deficit := c.headroomBytes - available
+	const hysteresisBytes = 32 * 1024 * 1024
+	evictedCount, evictedBytes := c.memLRU.EvictBytes(deficit + hysteresisBytes)
+
+	if evictedCount > 0 {
+		c.headroomMu.Lock()
+		shouldFreeOS := time.Since(c.lastFreeOS) >= 10*time.Second
+		if shouldFreeOS {
+			c.lastFreeOS = time.Now()
+		}
+		c.headroomMu.Unlock()
+
+		if shouldFreeOS {
+			debug.FreeOSMemory()
+			slog.Info("trimmed preview cache to preserve container memory headroom",
+				"evicted_items", evictedCount,
+				"evicted_mb", evictedBytes/(1024*1024),
+				"cgroup_used_mb", snap.UsedBytes/(1024*1024),
+				"cgroup_limit_mb", snap.LimitBytes/(1024*1024),
+				"headroom_mb", c.headroomBytes/(1024*1024),
+			)
+		}
+	}
+
+	return evictedBytes >= deficit
 }
 
 type RenditionKind struct {
@@ -415,6 +524,8 @@ func (c *Cache) runDetachedGenerate(assetID, sourcePath string, generate func(ge
 	if negErr := c.checkNegative(assetID, sourcePath); negErr != nil {
 		return nil, negErr
 	}
+	// Proactively shed LRU entries before starting a heavy image decode or ffmpeg transcode if headroom is low.
+	c.enforceMemoryHeadroom(0)
 	genCtx, cancel := context.WithTimeout(context.Background(), videoTranscodeTimeout)
 	defer cancel()
 	data, err := generate(genCtx)
@@ -466,12 +577,16 @@ func (c *Cache) storeCached(t cacheTarget, data []byte) (Result, error) {
 		c.enforceDiskLimit(t.targetPath)
 		return Result{Path: t.targetPath}, nil
 	case "hybrid":
-		c.memLRU.Put(t.cacheKey, data)
+		if c.enforceMemoryHeadroom(int64(len(data))) {
+			c.memLRU.Put(t.cacheKey, data)
+		}
 		_ = c.writeToDisk(t.targetPath, data)
 		c.enforceDiskLimit(t.targetPath)
 		return Result{Data: data, Path: t.targetPath}, nil
 	default:
-		c.memLRU.Put(t.cacheKey, data)
+		if c.enforceMemoryHeadroom(int64(len(data))) {
+			c.memLRU.Put(t.cacheKey, data)
+		}
 		return Result{Data: data}, nil
 	}
 }
