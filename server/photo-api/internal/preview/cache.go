@@ -211,7 +211,7 @@ func NewCache(dataDir string, opts Options) (*Cache, error) {
 		opts.JPEGQuality = 88
 	}
 	if opts.MaxMB <= 0 {
-		opts.MaxMB = 512
+		opts.MaxMB = 1536
 	}
 	if opts.FrameWidth <= 0 {
 		opts.FrameWidth = 1440
@@ -221,7 +221,7 @@ func NewCache(dataDir string, opts Options) (*Cache, error) {
 	}
 	maxConcurrent := opts.MaxConcurrentDecodes
 	if maxConcurrent <= 0 {
-		maxConcurrent = 1
+		maxConcurrent = 2
 	}
 	if opts.VideoMaxWidth <= 0 {
 		opts.VideoMaxWidth = 1920

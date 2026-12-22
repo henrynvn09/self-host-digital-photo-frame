@@ -3,8 +3,8 @@ services:
     build:
       context: ./photo-api
     container_name: photo-api
-    mem_limit: ${PHOTO_API_MEM_LIMIT:-2048m}
-    memswap_limit: ${PHOTO_API_MEM_LIMIT:-2048m}
+    mem_limit: ${PHOTO_API_MEM_LIMIT:-4096m}
+    memswap_limit: ${PHOTO_API_MEM_LIMIT:-4096m}
     # Match your Synology DSM user/group so DSM ACLs allow reading /photos:ro and writing /data.
     # Run `id <your-dsm-username>` via SSH on your NAS (commonly 1026:100 on Synology, with GID 101 = administrators).
     user: "${PUID:-1026}:${PGID:-100}"
@@ -22,10 +22,10 @@ services:
       - MAX_WIDTH=${MAX_WIDTH:-1600}
       - MAX_HEIGHT=${MAX_HEIGHT:-1600}
       - JPEG_QUALITY=${JPEG_QUALITY:-88}
-      - GOMEMLIMIT=${GOMEMLIMIT:-900MiB}
+      - GOMEMLIMIT=${GOMEMLIMIT:-2200MiB}
       - CACHE_MODE=${CACHE_MODE:-memory}
-      - CACHE_MAX_MB=${CACHE_MAX_MB:-512}
-      - MAX_CONCURRENT_DECODES=${MAX_CONCURRENT_DECODES:-1}
+      - CACHE_MAX_MB=${CACHE_MAX_MB:-1536}
+      - MAX_CONCURRENT_DECODES=${MAX_CONCURRENT_DECODES:-2}
       - VIDEO_MAX_WIDTH=${VIDEO_MAX_WIDTH:-1920}
       - VIDEO_MAX_HEIGHT=${VIDEO_MAX_HEIGHT:-1080}
       - VIDEO_FPS=${VIDEO_FPS:-50}

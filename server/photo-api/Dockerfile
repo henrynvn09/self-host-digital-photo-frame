@@ -40,7 +40,7 @@ COPY --from=builder /out/photo-api /usr/local/bin/photo-api
 COPY --from=geonames /geonames /app/geonames
 COPY mock-media /app/mock-photos
 
-ENV GOMEMLIMIT=900MiB
+ENV GOMEMLIMIT=2200MiB
 
 EXPOSE 2283
 
