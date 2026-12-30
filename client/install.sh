@@ -25,12 +25,12 @@ if [[ "${1:-}" == "--uninstall" ]]; then
 	exit 0
 fi
 
-echo "1/5 Installing WebKitGTK, X11 DPMS (xset), and GPIO packages..."
+echo "1/6 Installing WebKitGTK, X11 DPMS (xset), and GPIO packages..."
 sudo apt-get update -qq
 sudo apt-get install -y python3-gi gir1.2-webkit2-4.1 gir1.2-gtk-3.0 x11-xserver-utils python3-gpiozero python3-lgpio
 sudo usermod -a -G gpio "${USER}" 2>/dev/null || true
 
-echo "2/5 Ensuring config.conf exists..."
+echo "2/6 Ensuring config.conf exists..."
 if [[ ! -f "${SCRIPT_DIR}/config.conf" ]]; then
 	cp "${SCRIPT_DIR}/config.conf.sample" "${SCRIPT_DIR}/config.conf"
 	echo "Created ${SCRIPT_DIR}/config.conf (edit SERVER_IP and schedule as needed)."

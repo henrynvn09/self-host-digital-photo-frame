@@ -210,7 +210,7 @@ health_snapshot() {
 	local avail swap xorg_rss webkit_rss up_str
 	avail=$(avail_mem_mb)
 	swap=$(swap_used_mb)
-	xorg_rss=$(proc_rss_mb '/xorg\b|^xorg$')
+	xorg_rss=$(proc_rss_mb '/xorg( |$)|^xorg ')
 	webkit_rss=$(proc_rss_mb 'webkit|kiosk\.py')
 	up_str=$(uptime -p 2>/dev/null || uptime | sed 's/^[^,]*up *//; s/, *[0-9]* user.*//')
 	printf 'avail=%sMiB swap_used=%sMiB xorg_rss=%sMiB webkit_rss=%sMiB uptime="%s"' "$avail" "$swap" "$xorg_rss" "$webkit_rss" "$up_str"
@@ -271,7 +271,7 @@ recycle_browser() {
 
 	local post_avail xorg_rss
 	post_avail=$(avail_mem_mb)
-	xorg_rss=$(proc_rss_mb '/xorg\b|^xorg$')
+	xorg_rss=$(proc_rss_mb '/xorg( |$)|^xorg ')
 	LAST_RECYCLE_TS=$now
 
 	local kept=()
