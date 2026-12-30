@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly off-hours Raspberry Pi reboot (Sunday 01:00)
+
+[Timer]
+OnCalendar=Sun *-*-* 01:00:00
+Persistent=false
+Unit=digitalframe-reboot.service
+
+[Install]
+WantedBy=timers.target

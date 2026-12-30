@@ -36,6 +36,13 @@ chmod +x \
 if [[ -f "${SCRIPT_DIR}/systemd/digitalframe.service" && -f "${SERVICE_PATH}" ]]; then
 	sed -e "s|__USER__|${OWNER_USER}|g" -e "s|__CLIENT_DIR__|${SCRIPT_DIR}|g" \
 		"${SCRIPT_DIR}/systemd/digitalframe.service" | sudo tee "${SERVICE_PATH}" >/dev/null
+	if [[ -f "${SCRIPT_DIR}/systemd/digitalframe-reboot.service" && -f "/etc/systemd/system/digitalframe-reboot.service" ]]; then
+		sed -e "s|__CLIENT_DIR__|${SCRIPT_DIR}|g" \
+			"${SCRIPT_DIR}/systemd/digitalframe-reboot.service" | sudo tee "/etc/systemd/system/digitalframe-reboot.service" >/dev/null
+	fi
+	if [[ -f "${SCRIPT_DIR}/systemd/digitalframe-reboot.timer" && -f "/etc/systemd/system/digitalframe-reboot.timer" ]]; then
+		sudo cp "${SCRIPT_DIR}/systemd/digitalframe-reboot.timer" "/etc/systemd/system/digitalframe-reboot.timer"
+	fi
 	sudo systemctl daemon-reload
 fi
 

@@ -1,0 +1,7 @@
+[Unit]
+Description=Log pre-reboot health snapshot and reboot Raspberry Pi
+
+[Service]
+Type=oneshot
+ExecStart=__CLIENT_DIR__/frame.sh log-health "Scheduled weekly 01:00 reboot"
+ExecStart=/usr/bin/systemctl reboot

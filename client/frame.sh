@@ -10,6 +10,12 @@ MONDAY_FRIDAY="${MONDAY_FRIDAY:-16:00-20:45}"
 SATURDAY_SUNDAY="${SATURDAY_SUNDAY:-08:00-20:45}"
 US_HOLIDAYS="${US_HOLIDAYS:-true}"
 MIN_AVAILABLE_MB="${MIN_AVAILABLE_MB:-180}"
+RECYCLE_COOLDOWN_SEC="${RECYCLE_COOLDOWN_SEC:-300}"
+THRASH_WINDOW_SEC="${THRASH_WINDOW_SEC:-900}"
+THRASH_MAX_RECYCLES="${THRASH_MAX_RECYCLES:-3}"
+XORG_BLOAT_MB="${XORG_BLOAT_MB:-200}"
+PERSISTENT_LOG_FILE="${PERSISTENT_LOG_FILE:-/var/log/digitalframe/frame.log}"
+AUTO_REBOOT_STATE_FILE="${AUTO_REBOOT_STATE_FILE:-/var/log/digitalframe/last-auto-reboot}"
 CONTROL_PORT="${CONTROL_PORT:-8037}"
 API_KEY="${API_KEY:-}"
 DEBUG="${DEBUG:-false}"
@@ -19,10 +25,20 @@ DAEMON_PID_FILE="/tmp/photoframe-daemon-${UID}.pid"
 MONITOR_OVERRIDE="auto"
 PIR_OVERRIDE="auto"
 
-log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] [INFO] $*"; }
+log() {
+	local line="[$(date '+%Y-%m-%d %H:%M:%S')] [INFO] $*"
+	echo "$line"
+	if [[ -n "${PERSISTENT_LOG_FILE:-}" && -d "$(dirname "$PERSISTENT_LOG_FILE")" && -w "$(dirname "$PERSISTENT_LOG_FILE")" ]]; then
+		echo "$line" >> "$PERSISTENT_LOG_FILE" 2>/dev/null || true
+	fi
+}
 debug_log() {
 	if [[ "$DEBUG" == "true" || "$DEBUG" == "TRUE" ]]; then
-		echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEBUG] $*"
+		local line="[$(date '+%Y-%m-%d %H:%M:%S')] [DEBUG] $*"
+		echo "$line"
+		if [[ -n "${PERSISTENT_LOG_FILE:-}" && -d "$(dirname "$PERSISTENT_LOG_FILE")" && -w "$(dirname "$PERSISTENT_LOG_FILE")" ]]; then
+			echo "$line" >> "$PERSISTENT_LOG_FILE" 2>/dev/null || true
+		fi
 	fi
 }
 
@@ -177,8 +193,74 @@ avail_mem_mb() {
 	fi
 }
 
+swap_used_mb() {
+	if [[ -r /proc/meminfo ]]; then
+		awk '/^SwapTotal:/{t=$2} /^SwapFree:/{f=$2} END{if (t>0) print int((t-f)/1024); else print 0}' /proc/meminfo
+	else
+		echo 0
+	fi
+}
+
+proc_rss_mb() {
+	local pattern="$1"
+	ps -eo rss=,comm=,args= 2>/dev/null | awk -v pat="$pattern" 'tolower($0) ~ pat {sum += $1} END {print int(sum / 1024)}'
+}
+
+health_snapshot() {
+	local avail swap xorg_rss webkit_rss up_str
+	avail=$(avail_mem_mb)
+	swap=$(swap_used_mb)
+	xorg_rss=$(proc_rss_mb '/xorg\b|^xorg$')
+	webkit_rss=$(proc_rss_mb 'webkit|kiosk\.py')
+	up_str=$(uptime -p 2>/dev/null || uptime | sed 's/^[^,]*up *//; s/, *[0-9]* user.*//')
+	printf 'avail=%sMiB swap_used=%sMiB xorg_rss=%sMiB webkit_rss=%sMiB uptime="%s"' "$avail" "$swap" "$xorg_rss" "$webkit_rss" "$up_str"
+}
+
+log_health() {
+	local reason="${1:-Health check}"
+	log "HEALTH [${reason}]: $(health_snapshot)"
+}
+
+RECYCLE_TIMESTAMPS=()
+LAST_RECYCLE_TS=0
+
+maybe_auto_reboot_on_thrash() {
+	local now="$1"
+	local xorg_rss="$2"
+	local post_avail="$3"
+
+	local last_reboot=0
+	if [[ -r "$AUTO_REBOOT_STATE_FILE" ]]; then
+		last_reboot=$(cat "$AUTO_REBOOT_STATE_FILE" 2>/dev/null || echo 0)
+		[[ "$last_reboot" =~ ^[0-9]+$ ]] || last_reboot=0
+	fi
+
+	if (( now - last_reboot < 86400 )); then
+		log "ALERT: Watchdog thrash detected (${#RECYCLE_TIMESTAMPS[@]} recycles in ${THRASH_WINDOW_SEC}s, xorg_rss=${xorg_rss}MiB, avail=${post_avail}MiB) — auto-reboot cooldown (<24h) active, skipping reboot"
+		return 1
+	fi
+
+	log "ALERT: Watchdog thrash detected (${#RECYCLE_TIMESTAMPS[@]} recycles in ${THRASH_WINDOW_SEC}s, xorg_rss=${xorg_rss}MiB, avail=${post_avail}MiB) — triggering clean recovery reboot (max once/24h)"
+	printf '%s\n' "$now" > "$AUTO_REBOOT_STATE_FILE" 2>/dev/null || true
+	sync 2>/dev/null || true
+	if sudo -n /usr/bin/systemctl reboot 2>/dev/null || sudo -n /sbin/reboot 2>/dev/null; then
+		exit 0
+	fi
+	log "WARNING: Auto-reboot command failed (check passwordless sudo for systemctl reboot)"
+	return 1
+}
+
 recycle_browser() {
-	log "WARNING: Low available RAM ($1 MiB < ${MIN_AVAILABLE_MB} MiB) — recycling WebKitGTK kiosk to prevent swap freeze..."
+	local avail_before="$1"
+	local now
+	now=$(date +%s)
+
+	if (( LAST_RECYCLE_TS > 0 && now - LAST_RECYCLE_TS < RECYCLE_COOLDOWN_SEC )); then
+		debug_log "Low RAM (${avail_before} MiB < ${MIN_AVAILABLE_MB} MiB) but recycle cooldown active ($((RECYCLE_COOLDOWN_SEC - (now - LAST_RECYCLE_TS)))s remaining)"
+		return 0
+	fi
+
+	log "WARNING: Low available RAM (${avail_before} MiB < ${MIN_AVAILABLE_MB} MiB) — recycling WebKitGTK kiosk ($(health_snapshot))"
 	[[ -n "$KIOSK_PID" ]] && kill "$KIOSK_PID" 2>/dev/null || true
 	sleep 1
 	pkill -9 -f "${SCRIPT_DIR}/kiosk.py" 2>/dev/null || true
@@ -186,7 +268,25 @@ recycle_browser() {
 	pkill -9 -x WebKitNetworkPr 2>/dev/null || true
 	"$0" browser &
 	KIOSK_PID=$!
-	log "Recycled kiosk (new PID=${KIOSK_PID}, available=$(avail_mem_mb) MiB)"
+
+	local post_avail xorg_rss
+	post_avail=$(avail_mem_mb)
+	xorg_rss=$(proc_rss_mb '/xorg\b|^xorg$')
+	LAST_RECYCLE_TS=$now
+
+	local kept=()
+	local ts
+	for ts in "${RECYCLE_TIMESTAMPS[@]:-}"; do
+		[[ -n "$ts" ]] && (( now - ts <= THRASH_WINDOW_SEC )) && kept+=("$ts")
+	done
+	kept+=("$now")
+	RECYCLE_TIMESTAMPS=("${kept[@]}")
+
+	log "Recycled kiosk (new PID=${KIOSK_PID}, available=${post_avail} MiB, xorg_rss=${xorg_rss} MiB, recycles_in_window=${#RECYCLE_TIMESTAMPS[@]})"
+
+	if (( ${#RECYCLE_TIMESTAMPS[@]} >= THRASH_MAX_RECYCLES )) && { (( xorg_rss >= XORG_BLOAT_MB )) || (( post_avail < MIN_AVAILABLE_MB + 40 )); }; then
+		maybe_auto_reboot_on_thrash "$now" "$xorg_rss" "$post_avail" || true
+	fi
 }
 
 start_pir() {
@@ -232,7 +332,7 @@ start_children() {
 		python3 "${SCRIPT_DIR}/pir.py" &
 		PIR_PID=$!
 	fi
-	log "Frame ON (kiosk PID=${KIOSK_PID}, pir PID=${PIR_PID:-disabled})"
+	log "Frame ON (kiosk PID=${KIOSK_PID}, pir PID=${PIR_PID:-disabled}, $(health_snapshot))"
 }
 
 stop_children() {
@@ -243,7 +343,7 @@ stop_children() {
 	KIOSK_PID=""
 	PIR_PID=""
 	display_power off
-	log "Frame OFF"
+	log "Frame OFF ($(health_snapshot))"
 }
 
 run_daemon() {
@@ -253,7 +353,9 @@ run_daemon() {
 	local active=false
 	local prev_sched="init"
 	local last_reload=$SECONDS
+	local last_health_log=$SECONDS
 	log "Schedule daemon started (Mon-Fri ${MONDAY_FRIDAY}, Sat-Sun/Holidays ${SATURDAY_SUNDAY}, US_HOLIDAYS=${US_HOLIDAYS}, server ${TARGET_URL})"
+	log_health "Daemon startup"
 	display_power off
 	ensure_control_server
 	while true; do
@@ -270,6 +372,11 @@ run_daemon() {
 				[[ -n "$KIOSK_PID" ]] && kill "$KIOSK_PID" 2>/dev/null || true
 				pkill -f "${SCRIPT_DIR}/kiosk.py" 2>/dev/null || true
 			fi
+		fi
+
+		if (( SECONDS - last_health_log >= 3600 )); then
+			log_health "Hourly heartbeat (active=${active})"
+			last_health_log=$SECONDS
 		fi
 
 		ensure_control_server
@@ -325,11 +432,12 @@ run_daemon() {
 }
 
 case "${1:-daemon}" in
-	daemon)   run_daemon ;;
-	browser)  display_power on; launch_browser ;;
-	pir-test) PIR_DEBUG=true exec python3 "${SCRIPT_DIR}/pir.py" --test ;;
-	check)    check_server "${2:-5}" "${3:-3}" ;;
-	on)       display_power on ;;
-	off)      stop_children ;;
-	*)        echo "Usage: $0 {daemon|browser|pir-test|check|on|off}" >&2; exit 1 ;;
+	daemon)     run_daemon ;;
+	browser)    display_power on; launch_browser ;;
+	pir-test)   PIR_DEBUG=true exec python3 "${SCRIPT_DIR}/pir.py" --test ;;
+	check)      check_server "${2:-5}" "${3:-3}" ;;
+	on)         display_power on ;;
+	off)        stop_children ;;
+	log-health) log_health "${2:-Manual check}" ;;
+	*)          echo "Usage: $0 {daemon|browser|pir-test|check|on|off|log-health}" >&2; exit 1 ;;
 esac

@@ -3,14 +3,20 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICE_PATH="/etc/systemd/system/digitalframe.service"
+REBOOT_SERVICE_PATH="/etc/systemd/system/digitalframe-reboot.service"
+REBOOT_TIMER_PATH="/etc/systemd/system/digitalframe-reboot.timer"
 JOURNAL_CONF="/etc/systemd/journald.conf.d/digitalframe.conf"
+LOGROTATE_CONF="/etc/logrotate.d/digitalframe"
+LOG_DIR="/var/log/digitalframe"
+XORG_NO_GLAMOR_CONF="/etc/X11/xorg.conf.d/99-no-glamor.conf"
 WATCHDOG_CONF="/etc/systemd/system.conf.d/digitalframe-watchdog.conf"
 SYSCTL_CONF="/etc/sysctl.d/99-digitalframe.conf"
 WIFI_CONF="/etc/NetworkManager/conf.d/99-digitalframe-wifi.conf"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
 	sudo systemctl disable --now digitalframe.service 2>/dev/null || true
-	sudo rm -f "$SERVICE_PATH" "$JOURNAL_CONF" "$WATCHDOG_CONF" "$SYSCTL_CONF" "$WIFI_CONF"
+	sudo systemctl disable --now digitalframe-reboot.timer 2>/dev/null || true
+	sudo rm -f "$SERVICE_PATH" "$REBOOT_SERVICE_PATH" "$REBOOT_TIMER_PATH" "$JOURNAL_CONF" "$LOGROTATE_CONF" "$XORG_NO_GLAMOR_CONF" "$WATCHDOG_CONF" "$SYSCTL_CONF" "$WIFI_CONF"
 	sudo systemctl daemon-reload
 	sudo systemctl daemon-reexec 2>/dev/null || true
 	sudo sysctl --system >/dev/null 2>&1 || true
@@ -31,17 +37,37 @@ if [[ ! -f "${SCRIPT_DIR}/config.conf" ]]; then
 fi
 chmod +x "${SCRIPT_DIR}/frame.sh" "${SCRIPT_DIR}/kiosk.py" "${SCRIPT_DIR}/pir.py" "${SCRIPT_DIR}/control.py" "${SCRIPT_DIR}/update-client.sh"
 
-echo "3/5 Configuring 64MB systemd-journald cap..."
-sudo mkdir -p /etc/systemd/journald.conf.d
+echo "3/6 Configuring persistent 64MB systemd-journald + rotated /var/log/digitalframe/frame.log..."
+sudo mkdir -p /etc/systemd/journald.conf.d /var/log/journal "$LOG_DIR"
+sudo chown "${USER}:${USER}" "$LOG_DIR"
 sudo tee "$JOURNAL_CONF" >/dev/null <<'EOF'
 [Journal]
+Storage=persistent
 SystemMaxUse=64M
 SystemMaxFileSize=8M
-MaxRetentionSec=3day
+MaxRetentionSec=14day
 EOF
+sudo systemd-tmpfiles --create --prefix /var/log/journal 2>/dev/null || true
 sudo systemctl restart systemd-journald
+sudo tee "$LOGROTATE_CONF" >/dev/null <<EOF
+${LOG_DIR}/frame.log {
+	weekly
+	rotate 4
+	maxsize 5M
+	missingok
+	notifempty
+	compress
+	delaycompress
+	copytruncate
+}
+EOF
 
-echo "4/5 Enabling hardware watchdog (15s) and low SD-card swappiness (10)..."
+echo "4/6 Disabling Xorg glamor (prevents Mesa V3D heap leak) and unused CUPS services..."
+sudo mkdir -p /etc/X11/xorg.conf.d
+sudo cp "${SCRIPT_DIR}/xorg/99-no-glamor.conf" "$XORG_NO_GLAMOR_CONF"
+sudo systemctl disable --now cups.service cups-browsed.service 2>/dev/null || true
+
+echo "5/6 Enabling hardware watchdog (15s), low SD-card swappiness (10), and Wi-Fi keepalive..."
 sudo mkdir -p /etc/systemd/system.conf.d
 sudo tee "$WATCHDOG_CONF" >/dev/null <<'EOF'
 [Manager]
@@ -61,10 +87,14 @@ fi
 sudo /usr/sbin/iw dev wlan0 set power_save off 2>/dev/null || true
 sudo systemctl daemon-reexec
 
-echo "5/5 Installing and starting digitalframe.service..."
+echo "6/6 Installing digitalframe.service and weekly Sunday 01:00 AM reboot timer..."
 sed -e "s|__USER__|${USER}|g" -e "s|__CLIENT_DIR__|${SCRIPT_DIR}|g" \
 	"${SCRIPT_DIR}/systemd/digitalframe.service" | sudo tee "$SERVICE_PATH" >/dev/null
+sed -e "s|__CLIENT_DIR__|${SCRIPT_DIR}|g" \
+	"${SCRIPT_DIR}/systemd/digitalframe-reboot.service" | sudo tee "$REBOOT_SERVICE_PATH" >/dev/null
+sudo cp "${SCRIPT_DIR}/systemd/digitalframe-reboot.timer" "$REBOOT_TIMER_PATH"
 sudo systemctl daemon-reload
 sudo systemctl enable --now digitalframe.service
+sudo systemctl enable --now digitalframe-reboot.timer
 
-echo "Done! Check status with: sudo systemctl status digitalframe.service"
+echo "Done! Check status with: sudo systemctl status digitalframe.service && systemctl list-timers digitalframe-reboot.timer"
